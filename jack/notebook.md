@@ -160,3 +160,31 @@ Interpretation (Jack):
 
 Prediction (Jack):
 Interpretation (Jack):
+
+---
+
+## 2026-11-10 ~18:30 SGT: anonymous download of Goodfire runs; task 3 setup; task 4 configs
+
+- **Why anonymous:** both of Jack's W&B accounts sit under a corporate organization and get 403 on Goodfire's public projects. Without a key, the W&B GraphQL API lists them (project access `USER_READ`).
+- **Download:** the files' signed `directUrl`s were fetched with `curl`, with `WANDB_API_KEY` unset. Every file's size matches the W&B listing.
+
+| Run | Files (bytes) | Local path |
+|---|---|---|
+| `goodfire/spd/runs/s-eab2ace8` (SimpleStories decomposition, name "Kim") | `final_config.yaml` (2,915), `model_400000.pth` (98,525,605) | `~/goodfire/s-eab2ace8/` |
+| `goodfire/spd/runs/gf6rbga0` (2-layer SimpleStories target) | `final_config.yaml` (1,179), `model_config.yaml` (293), `tokenizer.json` (86,286), `checkpoints/model_step_99999.pt` (6,341,125) | `~/goodfire/gf6rbga0/` |
+| `goodfire/spd/runs/t-9d2b8f02` (4-layer Pile target) | `final_config.yaml` (1,318), `model_config.yaml` (323), `tokenizer.json` (3,564,303), `checkpoints/model_step_99999.pt` (267,736,421) | `~/goodfire/t-9d2b8f02/` |
+
+- **Config copies pointing at local files** (only `pretrained_model_name` changed, plus `steps` and `wandb_project` for timing):
+  - `jack/configs/s-eab2ace8_final_config_local.yaml`: `pretrained_model_name` set to the local `gf6rbga0` checkpoint. It is also placed with a symlink to `model_400000.pth` in `~/goodfire/s-eab2ace8_local/`.
+  - `jack/configs/ss2L_timing.yaml`: copy of `ss_llama_simple_mlp-2L.yaml` with `steps: 1000`, `wandb_project: null`, and `pretrained_model_name` set to the local `gf6rbga0` checkpoint
+  - `jack/configs/pile4L_timing.yaml`: copy of `pile_llama_simple_mlp-4L.yaml` with the same three changes, pointing at the local `t-9d2b8f02` checkpoint
+- **Task 3 CPU check:** `CUDA_VISIBLE_DEVICES= python jack/pgd_check.py ~/goodfire/s-eab2ace8_local/model_400000.pth --check_only` passes. The decomposition loads, and the evaluation batch built with `lm_decomposition.py`'s eval data code (test split, `global_seed = seed + 1`) is (128, 512). The first run took 4 min 10 s on CPU, mostly downloading and tokenizing SimpleStories.
+- **Target load check:** `gf6rbga0` (1,583,616 parameters) and `t-9d2b8f02` (66,931,200 parameters) both load from local paths.
+- **Notes:**
+  - The run's `final_config.yaml` has no `autocast_bf16` key, so the repo default `True` applies.
+  - The repo's migrations rewrite `pretrained_model_class` (`simple_stories_train...` → `param_decomp.pretrain...`), `pretrained_model_output_attr` → `output_extract`, and the top-level `lr_schedule` and `grad_clip_norm_*` into the optimizer configs. They also drop `output_loss_type` and `gradient_accumulation_steps`.
+  - The run logs eval `PGDReconLoss` at 20 steps and step size 0.1 (`n_eval_steps: 5`), which is the sanity check for task 3.
+- **Task 3 gate:** `pgd_recon_kl` is a stub. Jack writes it, and writes his prediction below, before the sweep runs on the GPU.
+
+Prediction (Jack):
+Interpretation (Jack):
