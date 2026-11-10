@@ -1,6 +1,6 @@
 # Lab notebook (Jack, Sprint 1)
 
-Commit for all entries below: `74146b555` (branch `sprint1`, from tag `vpd-paper`). Working tree has an uncommitted change to `CLAUDE.md` not made in these runs, plus untracked `jack/`.
+Method code for all entries: `74146b555` (branch `sprint1`, from tag `vpd-paper`). The `jack/` scripts used for the access check and seeds 0–19 were committed afterwards in `99316ecf8`. The check script's criterion was then changed in `4e283b47f`.
 
 ---
 
@@ -100,11 +100,27 @@ Interpretation (Jack):
 ## 2026-11-10: TMS 5→2 decomposition on the self-trained seed 4 target (task 2)
 
 - **Task:** reproduce VPD on TMS 5→2 on CPU
+- **Commit:** `4e283b47f`
 - **Target:** **self-trained, seed 4** (`~/param_decomp_out/train/t-bd57da97/tms.pth`, W&B `kelly-chan-tara/param-decomp/t-bd57da97`), **not the paper's `0hsp07o4`**, which is not accessible (403)
 - **Command:** `CUDA_VISIBLE_DEVICES= python param_decomp/experiments/tms/tms_decomposition.py jack/configs/tms_5-2_seed4.yaml`, with `.env` exported into the shell
 - **Changes from paper config:** `pretrained_model_path` only
 - **Success criterion:** `target_solution_error` (`IdentityCIError`) is 0 for `linear1` and `linear2` at the end of training
-- **Results:** (pending)
+- **Wall time:** 35 s (crashed at step 0)
+- **Run:** `p-fa4c3364`. Log: `jack/outputs/task2_tms_seed4.log`. Outputs: `~/param_decomp_out/decompositions/p-fa4c3364`
+- **Results:** the run crashed during the first evaluation, in metric `PermutedCIPlots` (`param_decomp/plotting.py:261` → `param_decomp/utils/target_ci_solutions.py:67`), with `ValueError: Mask must have 2 dimensions, got 1`.
+  - `plot_causal_importance_vals` receives `batch_shape` (4096, 5) and passes a single-feature batch `eye(5)` through the model, but the causal importance it gets back has shape (20,) for both `linear1` and `linear2` instead of (5, 20). Already the cached module inputs from `model(eye(5), cache_type="input").cache` are (5,) for `linear1` and (2,) for `linear2`, so the batch dimension is lost in the forward input cache of `ComponentModel`.
+  - `pytest tests -k "tms or permute or single_feature"` gives 7 passed, 4 skipped.
+- Step 0 training losses before the crash:
+
+| Metric | Value |
+|---|---|
+| ImportanceMinimalityLoss | 0.2916 |
+| StochasticReconLoss | 0.01187 |
+| StochasticReconLayerwiseLoss | 0.005737 |
+| total | 0.01848 |
+| L0 linear1 / linear2 | 0.699 / 0.180 |
+
+- **Deviations:** Task 2 is stopped, because fixing this needs a change to method code under `param_decomp/`.
 
 Prediction (Jack):
 Interpretation (Jack):
