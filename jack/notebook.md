@@ -124,3 +124,19 @@ Interpretation (Jack):
 
 Prediction (Jack):
 Interpretation (Jack):
+
+---
+
+## 2026-11-10: bug fix for the eval crash, and task 2 rerun on the seed 4 target
+
+- **Task:** reproduce VPD on TMS 5→2 on CPU
+- **Target:** **self-trained, seed 4** (`t-bd57da97`), **not the paper's `0hsp07o4`**. Seed 4 `linear2.bias`: −0.2409, −0.2463, −0.2442, −0.2511, −0.2393.
+- **Bug:** `tms_decomposition.py` passes `run_batch_first_element` (`param_decomp/models/batch_and_loss_fns.py:37`), which calls `model(batch[0])`. Training batches are `(input, labels)` tuples, so `batch[0]` is the input. In eval, `PermutedCIPlots` calls the model with a bare tensor `eye(5)`, where `batch[0]` is only its first row. The batch dimension is lost, and the causal importance becomes (20,) instead of (5, 20).
+- **Fix (Jack approved), with no edit under `param_decomp/`:** `jack/run_tms_decomposition.py` replaces the module-level `run_batch_first_element` in `tms_decomposition` with a version that passes a bare tensor through unchanged and still takes `batch[0]` from tuples, then calls `main` through `fire`. Training behaviour is unchanged.
+- **Command:** `CUDA_VISIBLE_DEVICES= python jack/run_tms_decomposition.py jack/configs/tms_5-2_seed4.yaml`, with `.env` exported
+- **Changes from paper config:** `pretrained_model_path` only
+- **Success criterion:** `target_solution_error` (`IdentityCIError`) is 0 for `linear1` and `linear2` at the end of training
+- **Results:** (pending)
+
+Prediction (Jack):
+Interpretation (Jack):
