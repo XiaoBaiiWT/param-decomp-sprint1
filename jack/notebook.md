@@ -183,7 +183,8 @@ Interpretation (Jack):
 - **Notes:**
   - The run's `final_config.yaml` has no `autocast_bf16` key, so the repo default `True` applies.
   - The repo's migrations rewrite `pretrained_model_class` (`simple_stories_train...` → `param_decomp.pretrain...`), `pretrained_model_output_attr` → `output_extract`, and the top-level `lr_schedule` and `grad_clip_norm_*` into the optimizer configs. They also drop `output_loss_type` and `gradient_accumulation_steps`.
-  - The run logs eval `PGDReconLoss` at 20 steps and step size 0.1 (`n_eval_steps: 5`), which is the sanity check for task 3.
+  - The run logs eval `PGDReconLoss` at 20 steps and step size 0.1 (`n_eval_steps: 5`), which is the sanity check for task 3. `wandb-summary.json` (10,891 bytes, size matches, fetched without a key into `~/goodfire/s-eab2ace8/`) gives **`eval/loss/PGDReconLoss` = 0.44288 at step 400,000**. The logged value averages 5 eval batches of 128, while the task 3 sweep uses one fixed batch.
+  - Other logged values at step 400,000: `kl_ci_masked` 0.3906, `kl_stoch_masked` 0.2393, `kl_rounded_masked` 0.3885, `kl_unmasked` 0.001573, train `PersistentPGDReconSubsetLoss` 0.4208.
 - **Task 3 gate:** `pgd_recon_kl` is a stub. Jack writes it, and writes his prediction below, before the sweep runs on the GPU.
 
 Prediction (Jack):
