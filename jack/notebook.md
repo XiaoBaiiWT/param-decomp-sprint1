@@ -136,7 +136,27 @@ Interpretation (Jack):
 - **Command:** `CUDA_VISIBLE_DEVICES= python jack/run_tms_decomposition.py jack/configs/tms_5-2_seed4.yaml`, with `.env` exported
 - **Changes from paper config:** `pretrained_model_path` only
 - **Success criterion:** `target_solution_error` (`IdentityCIError`) is 0 for `linear1` and `linear2` at the end of training
-- **Results:** (pending)
+- **Commit:** `630a91ae5`
+- **Run:** `p-db221581` (W&B `kelly-chan-tara/param-decomp/p-db221581`). Log: `jack/outputs/task2_tms_seed4_fixed.log`. Outputs and figures: `~/param_decomp_out/decompositions/p-db221581/`
+- **Wall time:** 19 min 20 s on CPU (16 threads)
+- **Check that training is unchanged:** step 0 training losses and L0 are identical to the crashed run `p-fa4c3364`.
+- **Results at step 10,000:**
+
+| Metric | Value |
+|---|---|
+| eval/target_solution_error linear1 / linear2 / total / total_0p2 | 0 / 0 / 0 / 0 |
+| train ImportanceMinimalityLoss (importance minimality loss) | 0.4055 |
+| train StochasticReconLoss (stochastic reconstruction loss) | 0.0001755 |
+| train StochasticReconLayerwiseLoss | 0.00009022 |
+| train total loss | 0.001482 |
+| train L0 linear1 / linear2 | 0.2000 / 0.2388 |
+| eval ImportanceMinimalityLoss | 0.4005 |
+| eval StochasticReconLoss | 0.0001680 |
+| eval StochasticReconLayerwiseLoss | 0.00009138 |
+| eval StochasticHiddenActsReconLoss linear1 / linear2 / all | 0.0002958 / 0.01305 / 0.009407 |
+| eval L0 (CI threshold 0.1) linear1 / linear2 | 0.1962 / 0.2407 |
+
+- **Deviations:** the target is self-trained (seed 4), not the paper's `0hsp07o4`. The run uses the `run_batch` wrapper fix.
 
 Prediction (Jack):
 Interpretation (Jack):
