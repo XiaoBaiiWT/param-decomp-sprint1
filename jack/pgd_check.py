@@ -1,16 +1,32 @@
+import itertools
 import time
 
 import fire
+import torch
 from torch import Tensor
 
-from param_decomp.configs import Config, LMTaskConfig
-from param_decomp.data import DatasetConfig, create_data_loader, input_ids_collate_fn
+from param_decomp.configs import CEandKLLossesConfig, Config, LMTaskConfig
+from param_decomp.data import (
+    DatasetConfig,
+    create_data_loader,
+    input_ids_collate_fn,
+    loop_dataloader,
+)
+from param_decomp.eval import evaluate
+from param_decomp.models.batch_and_loss_fns import recon_loss_kl
 from param_decomp.models.component_model import ComponentModel, ParamDecompRunInfo
 from param_decomp.utils.distributed_utils import get_device
 from param_decomp.utils.general_utils import bf16_autocast
 
 N_STEPS = [20, 40, 80, 160, 320]
 SEEDS = [0, 1, 2]
+LOGGED_PGD_RECON_LOSS = 0.4428784251213074
+LOGGED_DETERMINISTIC_KL = {
+    "ce_kl/kl_unmasked": 0.0015728561207652091,
+    "ce_kl/kl_ci_masked": 0.39056103229522704,
+    "ce_kl/kl_rounded_masked": 0.38845980167388916,
+    "ce_kl/kl_zero_masked": 31.074237060546874,
+}
 
 
 def pgd_recon_kl(
@@ -36,7 +52,7 @@ def load_model(checkpoint: str, device: str) -> tuple[ComponentModel, Config]:
     return model, run_info.config
 
 
-def eval_batch(config: Config) -> Tensor:
+def final_eval_batches(config: Config) -> list[Tensor]:
     task_config = config.task_config
     assert isinstance(task_config, LMTaskConfig)
     eval_data_config = DatasetConfig(
@@ -57,17 +73,46 @@ def eval_batch(config: Config) -> Tensor:
         global_seed=config.seed + 1,
         collate_fn=input_ids_collate_fn,
     )
-    batch = next(iter(eval_loader))
-    assert batch.shape == (128, 512), batch.shape
-    return batch
+    n_evals = config.steps // config.eval_freq + 1
+    n_skip = (n_evals - 1) * config.n_eval_steps
+    batches = list(
+        itertools.islice(loop_dataloader(eval_loader), n_skip, n_skip + config.n_eval_steps)
+    )
+    assert all(b.shape == (config.eval_batch_size, task_config.max_seq_len) for b in batches)
+    return batches
+
+
+def check_batches(
+    model: ComponentModel, config: Config, batches: list[Tensor], device: str
+) -> None:
+    [ce_kl_config] = [c for c in config.eval_metric_configs if isinstance(c, CEandKLLossesConfig)]
+    with torch.no_grad(), bf16_autocast(enabled=config.autocast_bf16):
+        out = evaluate(
+            eval_metric_configs=[ce_kl_config],
+            model=model,
+            eval_iterator=iter(batches),
+            device=device,
+            run_config=config,
+            slow_step=True,
+            n_eval_steps=len(batches),
+            current_frac_of_training=1.0,
+            reconstruction_loss=recon_loss_kl,
+            ppgd_states={},
+        )
+    print("metric | ours | logged | relative difference")
+    for key, logged in LOGGED_DETERMINISTIC_KL.items():
+        ours = out[key]
+        assert isinstance(ours, float)
+        print(f"{key} | {ours:.6g} | {logged:.6g} | {abs(ours - logged) / logged:.2%}")
 
 
 def main(checkpoint: str, check_only: bool = False) -> None:
     device = get_device()
     model, config = load_model(checkpoint, device)
-    batch = eval_batch(config).to(device)
-    print(f"device {device}, autocast_bf16 {config.autocast_bf16}, batch {tuple(batch.shape)}")
+    batches = [b.to(device) for b in final_eval_batches(config)]
+    print(f"device {device}, autocast_bf16 {config.autocast_bf16}, {len(batches)} batches")
     if check_only:
+        check_batches(model, config, batches, device)
         return
 
     print("n_steps | step_size | KL mean | KL min | KL max | wall time (s)")
@@ -75,12 +120,20 @@ def main(checkpoint: str, check_only: bool = False) -> None:
         step_size = 2 / n_steps
         start = time.time()
         with bf16_autocast(enabled=config.autocast_bf16):
-            kls = [pgd_recon_kl(model, config, batch, n_steps, step_size, seed) for seed in SEEDS]
+            kls = [
+                sum(pgd_recon_kl(model, config, b, n_steps, step_size, seed) for b in batches)
+                / len(batches)
+                for seed in SEEDS
+            ]
         wall = time.time() - start
+        mean = sum(kls) / len(kls)
         print(
-            f"{n_steps} | {step_size:.4f} | {sum(kls) / len(kls):.6f} | {min(kls):.6f} | "
-            f"{max(kls):.6f} | {wall:.1f}"
+            f"{n_steps} | {step_size:.4f} | {mean:.6f} | {min(kls):.6f} | {max(kls):.6f} | {wall:.1f}"
         )
+        if n_steps == 20:
+            assert abs(mean - LOGGED_PGD_RECON_LOSS) / LOGGED_PGD_RECON_LOSS <= 0.1, (
+                f"sanity check failed: {mean:.6f} vs logged {LOGGED_PGD_RECON_LOSS:.6f}"
+            )
 
 
 if __name__ == "__main__":
