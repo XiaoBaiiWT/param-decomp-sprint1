@@ -4,6 +4,24 @@ Method code for all entries: `74146b555` (branch `sprint1`, from tag `vpd-paper`
 
 ---
 
+## Run ID legend
+
+The prefix shows the kind of run: `t-` trains a target model, `p-` is a decomposition run from this repo's scripts, and `s-` is a Goodfire decomposition. IDs with no prefix are older plain W&B IDs.
+
+| ID | What it is | Made by | Used in |
+|---|---|---|---|
+| `0hsp07o4` | the paper's TMS 5→2 target model | Goodfire | task 2 (not accessible, 403) |
+| `t-bd57da97` | self-trained TMS 5→2 target model, seed 4 | Jack | task 2 (replaces `0hsp07o4`) |
+| `p-fa4c3364` | first TMS decomposition of seed 4 | Jack | task 2 (crashed at the first evaluation) |
+| `p-db221581` | TMS decomposition of seed 4, rerun with the `run_batch` fix | Jack | task 2 (the result) |
+| `s-eab2ace8` | released SimpleStories decomposition, 400k steps (W&B name "Kim") | Goodfire | task 3 (the decomposition the PGD sweep attacks) |
+| `gf6rbga0` | 2-layer SimpleStories target model, the one `s-eab2ace8` decomposes | Goodfire | tasks 3 and 4 |
+| `t-9d2b8f02` | 4-layer Pile target model | Goodfire | only the extra `pile4L_timing.yaml` |
+
+The other `t-` IDs are the seed search for the TMS target (seeds 0–19), listed in the target-training entries below.
+
+---
+
 ## 2026-11-10 ~12:45 SGT: W&B access check (tasks 2–4)
 
 - **Task:** check access to the Goodfire W&B runs needed by tasks 2–4, run metadata only (no download)
@@ -106,7 +124,7 @@ Interpretation (Jack):
 - **Changes from paper config:** `pretrained_model_path` only
 - **Success criterion:** `target_solution_error` (`IdentityCIError`) is 0 for `linear1` and `linear2` at the end of training
 - **Wall time:** 35 s (crashed at step 0)
-- **Run:** `p-fa4c3364`. Log: `jack/outputs/task2_tms_seed4.log`. Outputs: `~/param_decomp_out/decompositions/p-fa4c3364`
+- **Run:** `p-fa4c3364` (first TMS decomposition of seed 4). Log: `jack/outputs/task2_tms_seed4.log`. Outputs: `~/param_decomp_out/decompositions/p-fa4c3364`
 - **Results:** the run crashed during the first evaluation, in metric `PermutedCIPlots` (`param_decomp/plotting.py:261` → `param_decomp/utils/target_ci_solutions.py:67`), with `ValueError: Mask must have 2 dimensions, got 1`.
   - `plot_causal_importance_vals` receives `batch_shape` (4096, 5) and passes a single-feature batch `eye(5)` through the model, but the causal importance it gets back has shape (20,) for both `linear1` and `linear2` instead of (5, 20). Already the cached module inputs from `model(eye(5), cache_type="input").cache` are (5,) for `linear1` and (2,) for `linear2`, so the batch dimension is lost in the forward input cache of `ComponentModel`.
   - `pytest tests -k "tms or permute or single_feature"` gives 7 passed, 4 skipped.
@@ -137,7 +155,7 @@ Interpretation (Jack):
 - **Changes from paper config:** `pretrained_model_path` only
 - **Success criterion:** `target_solution_error` (`IdentityCIError`) is 0 for `linear1` and `linear2` at the end of training
 - **Commit:** `630a91ae5`
-- **Run:** `p-db221581` (W&B `kelly-chan-tara/param-decomp/p-db221581`). Log: `jack/outputs/task2_tms_seed4_fixed.log`. Outputs and figures: `~/param_decomp_out/decompositions/p-db221581/`
+- **Run:** `p-db221581` (TMS decomposition of seed 4, rerun with the fix; W&B `kelly-chan-tara/param-decomp/p-db221581`). Log: `jack/outputs/task2_tms_seed4_fixed.log`. Outputs and figures: `~/param_decomp_out/decompositions/p-db221581/`
 - **Wall time:** 19 min 20 s on CPU (16 threads)
 - **Check that training is unchanged:** step 0 training losses and L0 are identical to the crashed run `p-fa4c3364`.
 - **Results at step 10,000:**
@@ -175,17 +193,17 @@ Interpretation (Jack):
 | `goodfire/spd/runs/t-9d2b8f02` (4-layer Pile target) | `final_config.yaml` (1,318), `model_config.yaml` (323), `tokenizer.json` (3,564,303), `checkpoints/model_step_99999.pt` (267,736,421) | `~/goodfire/t-9d2b8f02/` |
 
 - **Config copies pointing at local files** (only `pretrained_model_name` changed, plus `steps` and `wandb_project` for timing):
-  - `jack/configs/s-eab2ace8_final_config_local.yaml`: `pretrained_model_name` set to the local `gf6rbga0` checkpoint. It is also placed with a symlink to `model_400000.pth` in `~/goodfire/s-eab2ace8_local/`.
+  - `jack/configs/s-eab2ace8_final_config_local.yaml`: `pretrained_model_name` set to the local `gf6rbga0` (2-layer SimpleStories target) checkpoint. It is also placed with a symlink to `model_400000.pth` in `~/goodfire/s-eab2ace8_local/`.
   - `jack/configs/ss2L_timing.yaml`: copy of `ss_llama_simple_mlp-2L.yaml` with `steps: 1000`, `wandb_project: null`, and `pretrained_model_name` set to the local `gf6rbga0` checkpoint
-  - `jack/configs/pile4L_timing.yaml`: copy of `pile_llama_simple_mlp-4L.yaml` with the same three changes, pointing at the local `t-9d2b8f02` checkpoint
+  - `jack/configs/pile4L_timing.yaml`: copy of `pile_llama_simple_mlp-4L.yaml` with the same three changes, pointing at the local `t-9d2b8f02` (4-layer Pile target) checkpoint
 - **Task 3 CPU check:** `CUDA_VISIBLE_DEVICES= python jack/pgd_check.py ~/goodfire/s-eab2ace8_local/model_400000.pth --check_only` passes. The decomposition loads, and the evaluation batch built with `lm_decomposition.py`'s eval data code (test split, `global_seed = seed + 1`) is (128, 512). The first run took 4 min 10 s on CPU, mostly downloading and tokenizing SimpleStories.
-- **Target load check:** `gf6rbga0` (1,583,616 parameters) and `t-9d2b8f02` (66,931,200 parameters) both load from local paths.
+- **Target load check:** `gf6rbga0` (2-layer SimpleStories target, 1,583,616 parameters) and `t-9d2b8f02` (4-layer Pile target, 66,931,200 parameters) both load from local paths.
 - **Notes:**
   - The run's `final_config.yaml` has no `autocast_bf16` key, so the repo default `True` applies.
   - The repo's migrations rewrite `pretrained_model_class` (`simple_stories_train...` → `param_decomp.pretrain...`), `pretrained_model_output_attr` → `output_extract`, and the top-level `lr_schedule` and `grad_clip_norm_*` into the optimizer configs. They also drop `output_loss_type` and `gradient_accumulation_steps`.
   - The run logs eval `PGDReconLoss` at 20 steps and step size 0.1 (`n_eval_steps: 5`), which is the sanity check for task 3. `wandb-summary.json` (10,891 bytes, size matches, fetched without a key into `~/goodfire/s-eab2ace8/`) gives **`eval/loss/PGDReconLoss` = 0.44288 at step 400,000**. The logged value averages 5 eval batches of 128, while the task 3 sweep uses one fixed batch.
   - Other logged values at step 400,000: `kl_ci_masked` 0.3906, `kl_stoch_masked` 0.2393, `kl_rounded_masked` 0.3885, `kl_unmasked` 0.001573, train `PersistentPGDReconSubsetLoss` 0.4208.
-- **Task 3 gate:** `pgd_recon_kl` is a stub. Jack writes it, and writes his prediction below, before the sweep runs on the GPU.
+- **`pgd_recon_kl`:** written by Claude at Jack's explicit request on 2026-11-11 (CLAUDE.local.md assigns it to Jack). It builds a `PGDReconLossConfig` and calls `pgd_recon_loss` with `ci.lower_leaky`, matching `PGDReconLoss.update`. CPU smoke test on 2 random-token sequences: same seed gives the same value; 2 steps (3.77) > 0 steps (1.05).
 
-Prediction (Jack):
+Prediction (Jack):i expect the KL-Divergence to explode, scaling at a^n. 
 Interpretation (Jack):

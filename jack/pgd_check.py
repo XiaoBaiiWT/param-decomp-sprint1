@@ -5,7 +5,7 @@ import fire
 import torch
 from torch import Tensor
 
-from param_decomp.configs import CEandKLLossesConfig, Config, LMTaskConfig
+from param_decomp.configs import CEandKLLossesConfig, Config, LMTaskConfig, PGDReconLossConfig
 from param_decomp.data import (
     DatasetConfig,
     create_data_loader,
@@ -13,6 +13,7 @@ from param_decomp.data import (
     loop_dataloader,
 )
 from param_decomp.eval import evaluate
+from param_decomp.metrics.pgd_masked_recon_loss import pgd_recon_loss
 from param_decomp.models.batch_and_loss_fns import recon_loss_kl
 from param_decomp.models.component_model import ComponentModel, ParamDecompRunInfo
 from param_decomp.utils.distributed_utils import get_device
@@ -43,7 +44,26 @@ def pgd_recon_kl(
     See `PGDReconLoss` (param_decomp/metrics/pgd_masked_recon_loss.py), `PGDConfig`
     (param_decomp/configs.py) and `evaluate` (param_decomp/eval.py).
     """
-    raise NotImplementedError("Jack writes this")
+    torch.manual_seed(seed)
+    pgd_config = PGDReconLossConfig(
+        init="random", step_size=step_size, n_steps=n_steps, mask_scope="shared_across_batch"
+    )
+    with torch.no_grad():
+        target = model(batch, cache_type="input")
+        ci = model.calc_causal_importances(
+            pre_weight_acts=target.cache, detach_inputs=False, sampling=run_config.sampling
+        )
+        weight_deltas = model.calc_weight_deltas() if run_config.use_delta_component else None
+        loss = pgd_recon_loss(
+            model=model,
+            batch=batch,
+            target_out=target.output,
+            ci=ci.lower_leaky,
+            weight_deltas=weight_deltas,
+            pgd_config=pgd_config,
+            reconstruction_loss=recon_loss_kl,
+        )
+    return loss.item()
 
 
 def load_model(checkpoint: str, device: str) -> tuple[ComponentModel, Config]:
