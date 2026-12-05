@@ -1,0 +1,228 @@
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import torch
+import yaml
+
+import jack.run_multilevel_ppgd as ml
+import jack.run_per_document_ppgd  # noqa: F401  (patches PersistentPGDState.__init__ to 5a)
+import param_decomp.persistent_pgd as persistent_pgd
+from jack.check_without_ci_rmsnorm import forward_without_rmsnorm
+from param_decomp.configs import Config, PersistentPGDReconLossConfig
+from param_decomp.models.batch_and_loss_fns import recon_loss_kl
+from param_decomp.models.component_model import ComponentModel, ParamDecompRunInfo
+from param_decomp.models.components import GlobalSharedTransformerCiFn
+from param_decomp.routing import AllLayersRouter
+
+CHECKPOINT = "/home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth"
+CONFIGS = {t: f"jack/configs/ss2L_multilevel_{t}.yaml" for t in ("T1", "T2a", "T2b")}
+CKPT_DIR = Path("jack/outputs/check_multilevel_ppgd")
+B, T = 2, 16
+SEED = 0
+N_UPDATES = 20
+TOTAL_STEPS = 1000
+
+
+def load_settings(
+    name: str,
+) -> tuple[PersistentPGDReconLossConfig, list[str], dict[str, dict[str, float]]]:
+    raw = yaml.safe_load(Path(CONFIGS[name]).read_text())
+    multilevel = raw.pop("multilevel_ppgd")
+    (ppgd_cfg,) = [
+        c for c in Config(**raw).loss_metric_configs if isinstance(c, PersistentPGDReconLossConfig)
+    ]
+    overrides = multilevel.get("level_settings", {})
+    settings = {
+        lv: {**ml.DEFAULT_LEVEL_SETTINGS[lv], **overrides.get(lv, {})}
+        for lv in multilevel["levels"]
+    }
+    return ppgd_cfg, multilevel["levels"], settings
+
+
+def max_diff(a: Mapping[Any, torch.Tensor], b: Mapping[Any, torch.Tensor]) -> float:
+    assert a.keys() == b.keys()
+    return max((a[k].float() - b[k].float()).abs().max().item() for k in a)
+
+
+class Setup:
+    def __init__(self) -> None:
+        GlobalSharedTransformerCiFn.forward = forward_without_rmsnorm
+        torch.manual_seed(SEED)
+        self.model = ComponentModel.from_run_info(ParamDecompRunInfo.from_path(CHECKPOINT)).eval()
+        self.batch = torch.randint(0, 4019, (B, T))
+        target = self.model(self.batch, cache_type="input")
+        self.target_out = target.output.detach()
+        ci = self.model.calc_causal_importances(
+            pre_weight_acts=target.cache, detach_inputs=False, sampling="continuous"
+        ).lower_leaky
+        self.ci = {k: v.detach() for k, v in ci.items()}
+        self.weight_deltas = {k: v.detach() for k, v in self.model.calc_weight_deltas().items()}
+        self.kwargs: dict[str, Any] = dict(
+            module_to_c=self.model.module_to_c,
+            batch_dims=(B, T),
+            device="cpu",
+            use_delta_component=True,
+            reconstruction_loss=recon_loss_kl,
+        )
+
+    def state_5a(self) -> persistent_pgd.PersistentPGDState:
+        ppgd_cfg, _, _ = load_settings("T1")
+        torch.manual_seed(SEED)
+        return persistent_pgd.PersistentPGDState(cfg=ppgd_cfg, **self.kwargs)
+
+    def state(self, name: str, log_freq: int = TOTAL_STEPS) -> ml.MultiLevelPPGDState:
+        ppgd_cfg, levels, settings = load_settings(name)
+        torch.manual_seed(SEED)
+        return ml.MultiLevelPPGDState(
+            levels=levels, level_settings=settings, log_freq=log_freq, cfg=ppgd_cfg, **self.kwargs
+        )
+
+    def loss(self, state: persistent_pgd.PersistentPGDState) -> torch.Tensor:
+        return state.compute_recon_loss(
+            self.model, self.batch, self.target_out, self.ci, self.weight_deltas, AllLayersRouter()
+        )
+
+    def update(self, state: persistent_pgd.PersistentPGDState, n: int) -> None:
+        for i in range(n):
+            state.update_lr(i, TOTAL_STEPS)
+            state.step(state.get_grads(self.loss(state), retain_graph=False))
+
+
+def effective_bounds(state: ml.MultiLevelPPGDState) -> tuple[float, float]:
+    effective = state.get_effective_sources()
+    return min(v.min().item() for v in effective.values()), max(
+        v.max().item() for v in effective.values()
+    )
+
+
+def main() -> None:
+    s = Setup()
+    rows: list[tuple[str, str]] = []
+
+    # 1. T1 through the new code matches 5a
+    a, t1 = s.state_5a(), s.state("T1")
+    rows.append(("1a T1 vs 5a sources, step 0", f"{max_diff(a.sources, t1.r['doc']):.3e}"))
+    s.update(a, N_UPDATES)
+    s.update(t1, N_UPDATES)
+    rows.append(
+        (
+            f"1b T1 vs 5a sources, after {N_UPDATES} updates",
+            f"{max_diff(a.sources, t1.r['doc']):.3e}",
+        )
+    )
+    loss_a, loss_t1 = s.loss(a).item(), s.loss(t1).item()
+    rows.append(
+        (
+            f"1c T1 vs 5a loss, after {N_UPDATES} updates",
+            f"{abs(loss_a - loss_t1):.3e} ({loss_a:.6f} vs {loss_t1:.6f})",
+        )
+    )
+
+    # 2. T2a at step 0 equals T1
+    t1, t2a = s.state("T1"), s.state("T2a")
+    rows.append(
+        (
+            "2a T2a vs T1 effective source, step 0",
+            f"{max_diff(t1.get_effective_sources(), t2a.get_effective_sources()):.3e}",
+        )
+    )
+    loss_t1, loss_t2a = s.loss(t1).item(), s.loss(t2a).item()
+    rows.append(
+        (
+            "2b T2a vs T1 loss, step 0",
+            f"{abs(loss_t1 - loss_t2a):.3e} ({loss_t1:.6f} vs {loss_t2a:.6f})",
+        )
+    )
+
+    # 3. Level gradients are sums of per-token gradients (T2b after 3 updates)
+    t2b = s.state("T2b", log_freq=1)
+    s.update(t2b, 3)
+    t2b.update_lr(3, TOTAL_STEPS)
+    loss = s.loss(t2b)
+    names = list(t2b.r["doc"])
+    inputs = [t2b.r[lv][k] for lv in t2b.active_levels for k in names] + [
+        t2b._probe[k] for k in names
+    ]
+    grads = torch.autograd.grad(loss, inputs)
+    g = {
+        (lv, k): grads[i * len(names) + j]
+        for i, lv in enumerate(t2b.active_levels)
+        for j, k in enumerate(names)
+    }
+    per_token = dict(zip(names, grads[len(t2b.active_levels) * len(names) :], strict=True))
+    rows.append(
+        (
+            "3a r_doc grad vs per-token grad summed over each document",
+            f"{max((g[('doc', k)] - per_token[k].sum(1, keepdim=True)).abs().max().item() for k in names):.3e}",
+        )
+    )
+    rows.append(
+        (
+            "3b r_batch grad vs per-token grad summed over all tokens",
+            f"{max((g[('batch', k)] - per_token[k].sum((0, 1), keepdim=True)).abs().max().item() for k in names):.3e}",
+        )
+    )
+    rows.append(
+        (
+            "3c r_pos grad vs per-token grad",
+            f"{max((g[('pos', k)] - per_token[k]).abs().max().item() for k in names):.3e}",
+        )
+    )
+    t2b.step(t2b.get_grads(s.loss(t2b), retain_graph=True))
+    log = t2b.pop_log()
+    print("log keys (means):", {k: round(v, 4) for k, v in log.items() if k.endswith("/mean")})
+
+    # 4. Bounds after projection
+    t2b = s.state("T2b")
+    with torch.no_grad():
+        for lv in t2b.active_levels:
+            for r in t2b.r[lv].values():
+                r.copy_(torch.randn_like(r) * 3)
+        t2b._project()
+    lo, hi = effective_bounds(t2b)
+    rows.append(
+        (
+            "4a effective source range, random levels (N(0,9)) after projection",
+            f"min {lo:.3e}, max - 1 = {hi - 1:.3e}",
+        )
+    )
+    t2b = s.state("T2b")
+    s.update(t2b, N_UPDATES)
+    lo, hi = effective_bounds(t2b)
+    rows.append(
+        (
+            f"4b effective source range, T2b after {N_UPDATES} updates",
+            f"min {lo:.3e}, max - 1 = {hi - 1:.3e}",
+        )
+    )
+
+    # 5. Checkpoint round trip
+    CKPT_DIR.mkdir(parents=True, exist_ok=True)
+    for name in CONFIGS:
+        st = s.state(name)
+        s.update(st, 5)
+        path = CKPT_DIR / f"ppgd_levels_{name}.pt"
+        torch.save(st.checkpoint(), path)
+        fresh = s.state(name)
+        torch.manual_seed(SEED + 1)
+        fresh.load_checkpoint(torch.load(path))
+        diffs = []
+        for lv in st.checkpoint():
+            diffs.append(max_diff(st.r[lv], fresh.r[lv]))
+            diffs.append(max_diff(st.optimizers[lv]._m, fresh.optimizers[lv]._m))
+            diffs.append(max_diff(st.optimizers[lv]._v, fresh.optimizers[lv]._v))
+            assert st.optimizers[lv]._step_count == fresh.optimizers[lv]._step_count
+        rows.append(
+            (
+                f"5 checkpoint round trip {name} (levels {list(st.checkpoint())})",
+                f"{max(diffs):.3e}",
+            )
+        )
+
+    for check, result in rows:
+        print(f"{check:<75} {result}")
+
+
+if __name__ == "__main__":
+    main()
