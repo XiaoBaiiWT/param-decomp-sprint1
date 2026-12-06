@@ -207,3 +207,344 @@ Interpretation (Jack):
 
 Prediction (Jack):i expect the KL-Divergence to explode, scaling at a^n. 
 Interpretation (Jack):
+
+---
+
+## 2026-11-12 17:10 SGT: time 1,000 training steps, SimpleStories decomposition (task 4)
+
+- **Task:** price the compute grant by timing 1,000 steps of the SimpleStories decomposition (2-layer SimpleStories target `gf6rbga0`) on one GPU
+- **Commit:** `ca3ea18d1` (Implement pgd_recon_kl, written by Claude at Jack's request; add run ID legend and Jack's task 3 prediction to notebook), plus the uncommitted wrapper `jack/time_lm_decomposition.py`
+- **GPU:** vast.ai instance C.60335820 (South Africa), NVIDIA H100 PCIe 80 GB, 50 GB disk, torch 2.8.0+cu128, bf16 supported. Nothing else runs on the GPU.
+- **Code on the GPU:** a clone of tag `vpd-paper` (`74146b555`, Store run snapshots under refs/runs/* instead of branches (#494)) with this repo's `jack/` copied in. Nothing outside `jack/` differs between `vpd-paper` and `sprint1`.
+- **First attempt (failed):** on an earlier vast.ai H100 PCIe instance with a 16 GB disk, the run crashed before step 0 with `OSError: [Errno 28] No space left on device` while tokenizing the SimpleStories train split. That instance was replaced by this one.
+- **Command (on the GPU):** `python jack/time_lm_decomposition.py jack/configs/ss2L_timing.yaml jack/outputs/task4_ss2L_timing.json`
+- **Measurement:** the wrapper calls `lm_decomposition.main` unchanged. It replaces, in memory only, the training loop's `tqdm` with a version that records a timestamp after each step (with `torch.cuda.synchronize()`), and wraps `evaluate` and `evaluate_multibatch_pgd` to time each call. Seconds per step = time between step ends minus evaluation time in that step. No training code is edited.
+- **Changes from paper config (`ss_llama_simple_mlp-2L.yaml`):** `steps: 1000`, `wandb_project: null`, and `pretrained_model_name` set to the local `gf6rbga0` checkpoint (same weights as the W&B run)
+- **Evaluations in this run:** step 0 is a slow evaluation (`slow_eval_on_first_step: true`), step 1000 a regular one (`eval_freq: 1000`). The step 0 time includes first-call overhead.
+- **Run:** `p-e3982ca9` (outputs on the GPU at `/root/param_decomp_out/decompositions/p-e3982ca9`). Timing: `jack/outputs/task4_ss2L_timing.json`, log `jack/outputs/task4_ss2L_timing.log`. A first try on this instance crashed at step 0 because the wrapper's `tqdm` replacement had no `write` method (`jack/outputs/task4_ss2L_timing_crash_tqdm_write.log`); fixed by subclassing `tqdm`.
+- **Wall time:** 471 s in total, of which 54 s until step 0 finished (model loading, faithfulness warmup of 400 steps, step 0 slow evaluation). Dataset download and tokenization happened in the crashed try and were cached.
+
+| Measure | Value |
+|---|---|
+| GPU | NVIDIA H100 PCIe 80 GB |
+| Median seconds per training step, steps 200–999 | 0.414 |
+| Evaluation (step 1000) | 2.61 s |
+| Slow evaluation (step 0, includes first-call overhead) | 28.7 s |
+| Peak GPU memory allocated / reserved | 31.3 / 36.5 GiB |
+| Estimated hours for 400,000 steps: 400,000 × 0.414 s + 400 × 2.61 s + 40 × 28.7 s | 46.0 + 0.29 + 0.32 = **46.6 h** |
+| Cost at this instance's $2.887/h | about $135 per run |
+
+- **Deviations:** H100 PCIe, not the cluster GPU of the paper. The slow evaluation time comes from step 0 only and includes first-call overhead. On a slow step the formula counts the regular evaluation twice, which adds under 0.3 h.
+
+Prediction (Jack):
+Interpretation (Jack):
+
+---
+
+## 2026-11-12 17:50 SGT: time 1,000 training steps, Pile decomposition (task 4, extra)
+
+- **Task:** price a run of the paper's main decomposition, `pile_llama_simple_mlp-4L` (4-layer Pile target `t-9d2b8f02`). Added by Jack on top of task 4.
+- **Commit:** `ca3ea18d1` (Implement pgd_recon_kl, written by Claude at Jack's request; add run ID legend and Jack's task 3 prediction to notebook), plus the uncommitted `jack/time_lm_decomposition.py`
+- **GPU:** same instance as the SimpleStories timing (C.60335820, H100 PCIe 80 GB)
+- **Command (on the GPU):** `python jack/time_lm_decomposition.py jack/configs/pile4L_timing.yaml jack/outputs/task4_pile4L_timing.json`
+- **Changes from paper config (`pile_llama_simple_mlp-4L.yaml`):** `steps: 1000`, `wandb_project: null`, `pretrained_model_name` set to the local `t-9d2b8f02` checkpoint
+- **Note:** the training data is streamed from Hugging Face (`danbraunai/pile-uncopyrighted-tok-shuffled`, `streaming: true`), so network speed can add to the time per step.
+- **Result: crashed, no timing.** At step 0, about 1 min after start, `torch.OutOfMemoryError` in the persistent PGD warmup (`param_decomp/persistent_pgd.py:328`, `_interpolate_component_mask`, called from `run_param_decomp.py:297`): 76.9 GiB allocated by PyTorch out of 79.2 GiB. Run dir `p-cb87a232`. Log: `jack/outputs/task4_pile4L_timing_oom.log`.
+- **Deviation:** after the error the process did not exit and held the GPU memory for about 1 h 25 min until Claude killed it, which delayed task 3. The config, unchanged from the paper's except the three keys above, does not fit on one 80 GB GPU.
+
+Prediction (Jack):
+Interpretation (Jack):
+
+---
+
+## 2026-11-12 17:50 SGT: PGD reconstruction loss vs number of PGD steps, SimpleStories decomposition (task 3)
+
+- **Task:** measure how the PGD reconstruction loss of the SimpleStories decomposition `s-eab2ace8` changes with the number of PGD steps (paper Table 4)
+- **Commit:** `ca3ea18d1` (Implement pgd_recon_kl, written by Claude at Jack's request; add run ID legend and Jack's task 3 prediction to notebook)
+- **GPU:** same instance (C.60335820, H100 PCIe 80 GB). Runs after the Pile timing, on its own.
+- **Command (on the GPU):** `python jack/pgd_check.py /home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth`
+- **Settings:** n_steps in {20, 40, 80, 160, 320}, step_size = 2 / n_steps, `init: random`, `mask_scope: shared_across_batch`, seeds {0, 1, 2}, bf16 autocast as in the run (`autocast_bf16` default `True`)
+- **Changes from task text:** the KL divergence is averaged over the run's 5 final evaluation batches (128 × 512 each, test split, the batches the run evaluated at step 400,000), not 1 batch. Jack's decision, so that the 20-step result is comparable with the logged value.
+- **Sanity check:** the 20-step mean must be within 10% of the logged `eval/loss/PGDReconLoss` = 0.44288, otherwise the script stops before larger n_steps.
+- **Prediction (Jack), written 2026-11-12 before the run:** see the task 3 setup entry above: "i expect the KL-Divergence to explode, scaling at a^n."
+- **Result: sanity check failed, sweep stopped after n_steps = 20.** Started 11:16 UTC (delayed about 1 h 25 min by the hung Pile process). Log: `jack/outputs/task3_pgd_sweep.log`.
+
+| n_steps | step_size | KL mean | KL min | KL max | wall time (s) |
+|---|---|---|---|---|---|
+| 20 | 0.1 | 14.021 | 13.028 | 14.720 | 34.8 |
+
+- Logged `eval/loss/PGDReconLoss` at step 400,000: 0.44288. Ours is about 32× higher.
+- **Follow-up check without PGD** (`--check_only`, same 5 batches, on the GPU; log `jack/outputs/task3_check_only_gpu.log`):
+
+| Metric | Ours | Logged | Relative difference |
+|---|---|---|---|
+| `ce_kl/kl_unmasked` | 0.00259 | 0.00157 | 65% |
+| `ce_kl/kl_ci_masked` | 7.471 | 0.391 | 1813% |
+| `ce_kl/kl_rounded_masked` | 6.441 | 0.388 | 1558% |
+| `ce_kl/kl_zero_masked` | 31.066 | 31.074 | 0.03% |
+
+- **Deviation:** per the task text, the run stops here: the loading or the data differ from the run's. `kl_zero_masked` (all subcomponents masked out) matches; the metrics that use the subcomponents or the causal importances do not.
+- **Investigation (Jack's decision 1, 2026-11-12):**
+  - **Weights:** all 83 tensors in `model_400000.pth` load into `ComponentModel` and equal the loaded parameters exactly. No missing or extra keys.
+  - **Code version:** W&B records the run's commit as `28f64360e` (run id sweep_20260205_012809), created 2026-02-05, with an empty `diff.patch`. It is not an ancestor of `vpd-paper`: 292 commits only on its side, 32 only on `vpd-paper`'s, merge base `57172bfd9` (Remove AliveComponentTracker (#354)). At that commit the package was `spd/`, not `param_decomp/`.
+  - **Code difference in the causal importance function:** the run uses `ci_config.fn_type: global_shared_transformer`. In `vpd-paper`, `GlobalSharedTransformerCiFn.forward` (`param_decomp/models/components.py:338-340`) applies `F.rms_norm` to each layer's input activations before the input projection. At `28f64360e` it uses the raw activations. The change came in `4b3d2ed83` ((dev -> main) App and everything for the VPD paper (#355)). The same weights therefore receive differently scaled inputs.
+  - **Not yet checked:** whether this difference alone accounts for the mismatch. The PGD code (`pgd_utils.py`, `pgd_masked_recon_loss.py`) also differs between the two commits, mostly in structure (`output_loss_type` → `reconstruction_loss`); not compared line by line.
+
+Interpretation (Jack):
+
+---
+
+## 2026-11-13: Pile and SimpleStories run costs from Goodfire's W&B records (task 4, extra)
+
+- **Source:** Goodfire's public W&B project `goodfire/spd`, read without a key (run config, `runInfo` GPU type and count, summary `_runtime`). No GPU used.
+
+| Goodfire run | What it is | Batch size | Steps | GPUs | Wall time |
+|---|---|---|---|---|---|
+| `p-537e31f3` | full Pile decomposition, same config as `pile_llama_simple_mlp-4L.yaml` (same subcomponent counts) | 64 | 400,000 | 8× H200 | 35.9 h |
+| `p-7523969c` | a second full Pile decomposition with the same config | 64 | 400,000 | 8× H200 | 36.0 h |
+| `s-e2271bc2` | Pile decomposition, same config | 64 | 4,000 planned | 1× H100 80 GB | failed (no steps logged) |
+| `s-6b91b739` | Pile decomposition, smaller batch | 16 | 4,000 | 1× H100 80 GB | 0.69 h |
+| `s-eab2ace8` | the released SimpleStories decomposition used in task 3 | **24** | 400,000 | 1× H200 | 15.8 h |
+
+- With batch size 64 the Pile config has only been run to completion on 8 GPUs, i.e. 8 sequences per GPU (`lm_decomposition.py:95-98` divides the batch across GPUs). Our 1-GPU attempt ran out of memory at step 0; so did Goodfire's 1× H100 attempt.
+- **Deviation found:** the released SimpleStories decomposition was trained with `batch_size: 24`. The repo config `ss_llama_simple_mlp-2L.yaml`, which the task 4 SimpleStories timing used, has `batch_size: 64`.
+
+Interpretation (Jack):
+
+---
+
+## 2026-11-13: check without RMS normalization in the causal importance function (task 3)
+
+- **Task:** test whether the RMS normalization the paper code applies in the causal importance function (`GlobalSharedTransformerCiFn.forward`, `param_decomp/models/components.py:338-340`) explains why the SimpleStories decomposition's metrics don't reproduce Goodfire's logged values. Approved by Jack (option A).
+- **Code:** commit `ca3ea18d1` (the pgd_recon_kl commit), plus the uncommitted `jack/check_without_ci_rmsnorm.py`. In memory only, it replaces `GlobalSharedTransformerCiFn.forward` with the version from `28f64360e` (the code Goodfire trained the SimpleStories decomposition with: raw inputs, no `F.rms_norm`), then runs `pgd_check.py --check_only`. Nothing under `param_decomp/` is edited.
+- **GPU:** vast.ai instance C.60383235, NVIDIA H100 80GB HBM3 (SXM), 50 GB disk; code cloned at tag `vpd-paper`, with `jack/` copied in
+- **Command (on the GPU):** `python -m jack.check_without_ci_rmsnorm /home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth`
+- **Compared against:** Goodfire's logged values at step 400,000, and our values with the paper code (task 3 entry above)
+- **Earlier attempt:** on the laptop CPU on 2026-11-12, stopped by Claude Code because the laptop ran low on memory; no output.
+- **Result** (log `jack/outputs/task3_check_without_ci_rmsnorm.log`, about 2 min including the SimpleStories download):
+
+| Measure (same 5 evaluation batches) | Paper code (with RMS normalization) | Without RMS normalization | Logged by Goodfire |
+|---|---|---|---|
+| KL, masks = causal importances (`kl_ci_masked`) | 7.471 | **0.3910** | 0.3906 |
+| KL, masks = causal importances rounded to 0/1 (`kl_rounded_masked`) | 6.441 | **0.3873** | 0.3885 |
+| KL, every subcomponent switched off (`kl_zero_masked`) | 31.066 | 31.066 | 31.074 |
+| KL, every subcomponent fully on (`kl_unmasked`) | 0.00259 | 0.00259 | 0.00157 |
+
+- **Deviations:** `kl_unmasked` still differs by 65% (0.0026 against 0.0016). It does not use the causal importance function, so this check does not change it.
+
+Prediction (Jack):
+Interpretation (Jack):
+
+---
+
+## 2026-11-13: PGD reconstruction loss vs number of PGD steps, without RMS normalization in the causal importance function (task 3)
+
+- **Task:** the task 3 sweep, rerun now that the masked KLs match Goodfire's log when the causal importance function runs without RMS normalization (entry above). Go from Jack.
+- **Code:** commit `ca3ea18d1` (the pgd_recon_kl commit), plus the uncommitted `jack/check_without_ci_rmsnorm.py`. It swaps in, in memory only, `GlobalSharedTransformerCiFn.forward` as in `28f64360e` (the code Goodfire trained the SimpleStories decomposition with), then runs `pgd_check.main` unchanged.
+- **GPU:** vast.ai instance C.60383235, H100 80GB HBM3 (SXM)
+- **Command (on the GPU):** `python -m jack.check_without_ci_rmsnorm /home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth`
+- **Settings:** as in the first task 3 sweep entry: n_steps in {20, 40, 80, 160, 320}, step_size = 2 / n_steps, `init: random`, `mask_scope: shared_across_batch`, seeds {0, 1, 2}, averaged over the run's 5 final evaluation batches, bf16 autocast. The 20-step mean must be within 10% of the logged 0.44288, otherwise the script stops.
+- **Prediction (Jack):** "i expect the KL-Divergence to explode, scaling at a^n." (written 2026-11-12, before the first sweep)
+- **Result:** the sanity check passed (20-step mean 0.4490 against the logged 0.4429, 1.4% apart) and the sweep completed. Log: `jack/outputs/task3_pgd_sweep_without_ci_rmsnorm.log`. Run 17:17–17:29 UTC.
+
+| n_steps | step_size | KL mean (3 seeds) | KL min | KL max | wall time (s) |
+|---|---|---|---|---|---|
+| 20 | 0.1 | 0.44904 | 0.44299 | 0.45481 | 23.3 |
+| 40 | 0.05 | 0.45003 | 0.44383 | 0.45589 | 43.5 |
+| 80 | 0.025 | 0.45046 | 0.44419 | 0.45646 | 85.5 |
+| 160 | 0.0125 | 0.45076 | 0.44451 | 0.45681 | 169.8 |
+| 320 | 0.00625 | 0.45093 | 0.44463 | 0.45679 | 338.5 |
+
+- From 20 to 320 steps the mean rises from 0.4490 to 0.4509 (+0.4%). The spread between seeds (about 0.012) is larger than that rise.
+- **Deviations:** the causal importance function runs without RMS normalization (as in the code that trained this decomposition), not as in the paper code `vpd-paper`. The KL is averaged over 5 evaluation batches, not 1.
+
+Interpretation (Jack):
+
+---
+
+## 2026-11-14: PGD reconstruction loss vs number of PGD steps at a constant step size of 0.1 (task 3 rerun)
+
+- **Task:** Jack's rerun of the task 3 sweep with a constant step size instead of step_size = 2 / n_steps, extended to 640 and 1,280 steps
+- **Code:** commit `ca3ea18d1` (the pgd_recon_kl commit), plus the uncommitted `jack/pgd_constant_step.py`. It applies the same in-memory swap as `jack/check_without_ci_rmsnorm.py`: the causal importance function's `forward` as in `28f64360e` (the code Goodfire trained the SimpleStories decomposition with, no RMS normalization). It then calls `pgd_recon_kl` from `jack/pgd_check.py` once per search.
+- **GPU:** a new vast.ai rental, NVIDIA H100 80GB HBM3 (SXM), 50 GB disk; code cloned at tag `vpd-paper`, with `jack/` copied in
+- **Command (on the GPU):** `python -m jack.pgd_constant_step /home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth jack/outputs/task3_pgd_constant_step.jsonl`
+- **Settings:**
+  - n_steps in {20, 40, 80, 160, 320, 640, 1280}, step_size 0.1 at every n_steps
+  - `init: random`, `mask_scope: shared_across_batch`, seeds {0, 1, 2}
+  - the run's 5 final evaluation batches, bf16 autocast
+  - one search per (n_steps, seed, batch), so 15 searches per step count; each search's KL is stored in the `.jsonl` file
+- **Reported per n_steps:** median, geometric mean, min and max over the 15 searches
+- **Sanity check:** 20 steps at step size 0.1 is the same setting as the first sweep's 20-step point. The mean over the 15 searches must be within 10% of the logged 0.44288, otherwise the script stops.
+- **Estimated wall time:** 2,540 PGD steps × 15 searches. At the previous sweep's speed (0.078 s per PGD step per batch on an H100 SXM) that is about 50 min, plus about 3 min for loading. On an H100 PCIe it would be about 75 min.
+- **Result:** the sanity check passed (20-step mean 0.4490 against the logged 0.4429, 1.4% apart) and the sweep completed. Run 14:23–15:09 UTC (46 min). Log `jack/outputs/task3_pgd_constant_step.log`; every search's KL is in `jack/outputs/task3_pgd_constant_step.jsonl` (105 lines).
+
+KL with adversarially chosen masks (PGD reconstruction loss), step size 0.1, summarised over the 15 searches (5 evaluation batches × 3 seeds) at each step count. Goodfire logged 0.4429 at 20 steps:
+
+| n_steps | median | geometric mean | min | max | wall time (s) |
+|---|---|---|---|---|---|
+| 20 | 0.4469 | 0.4490 | 0.4396 | 0.4590 | 22.8 |
+| 40 | 0.4555 | 0.4578 | 0.4450 | 0.4707 | 43.5 |
+| 80 | 0.4698 | 0.4692 | 0.4490 | 0.4921 | 85.7 |
+| 160 | 0.4857 | 0.7170 | 0.4516 | 6.8681 | 170.3 |
+| 320 | 0.5030 | 0.8743 | 0.4537 | 7.6621 | 339.4 |
+| 640 | 0.5030 | 0.9292 | 0.4537 | 7.6631 | 677.5 |
+| 1280 | 0.5030 | 0.9292 | 0.4537 | 7.6690 | 1353.9 |
+
+KL of every search. Rows are seeds; columns are the run's 5 final evaluation batches.
+
+| n_steps | seed | batch 0 | batch 1 | batch 2 | batch 3 | batch 4 |
+|---|---|---|---|---|---|---|
+| 20 | 0 | 0.4554 | 0.4537 | 0.4543 | 0.4516 | 0.4590 |
+| 20 | 1 | 0.4557 | 0.4460 | 0.4469 | 0.4459 | 0.4521 |
+| 20 | 2 | 0.4457 | 0.4441 | 0.4396 | 0.4418 | 0.4437 |
+| 40 | 0 | 0.4653 | 0.4610 | 0.4631 | 0.4617 | 0.4656 |
+| 40 | 1 | 0.4707 | 0.4555 | 0.4541 | 0.4515 | 0.4670 |
+| 40 | 2 | 0.4532 | 0.4524 | 0.4450 | 0.4508 | 0.4510 |
+| 80 | 0 | 0.4828 | 0.4698 | 0.4708 | 0.4738 | 0.4714 |
+| 80 | 1 | 0.4896 | 0.4682 | 0.4921 | 0.4536 | 0.4852 |
+| 80 | 2 | 0.4600 | 0.4585 | 0.4490 | 0.4568 | 0.4593 |
+| 160 | 0 | 1.2279 | 0.4835 | 0.4857 | 0.5965 | 4.6424 |
+| 160 | 1 | 0.5023 | 0.4972 | 6.8681 | 0.4565 | 0.5024 |
+| 160 | 2 | 0.4746 | 0.4656 | 0.4516 | 0.4650 | 0.4665 |
+| 320 | 0 | 4.9580 | 0.9515 | 0.5746 | 1.0603 | 4.6420 |
+| 320 | 1 | 0.5138 | 0.5030 | 7.6621 | 0.4566 | 0.5023 |
+| 320 | 2 | 0.4757 | 0.4667 | 0.4537 | 0.4679 | 0.4666 |
+| 640 | 0 | 4.9659 | 1.3667 | 0.8053 | 1.3111 | 4.6420 |
+| 640 | 1 | 0.5138 | 0.5030 | 7.6631 | 0.4566 | 0.5023 |
+| 640 | 2 | 0.4757 | 0.4667 | 0.4537 | 0.4679 | 0.4666 |
+| 1280 | 0 | 4.9659 | 1.3667 | 0.8053 | 1.3111 | 4.6420 |
+| 1280 | 1 | 0.5138 | 0.5030 | 7.6690 | 0.4566 | 0.5023 |
+| 1280 | 2 | 0.4757 | 0.4667 | 0.4537 | 0.4679 | 0.4666 |
+
+- Searches with a KL above 0.6: none up to 80 steps, 3 of 15 at 160, 5 at 320, 6 at 640 and 1,280. The largest is 7.67 (seed 1, batch 2). The others stay between 0.45 and 0.58.
+- At 640 and 1,280 steps, 14 of the 15 searches give the same KL to 4 decimals; only seed 1, batch 2 changes (7.6631 → 7.6690). Seed 2 also gives the same KLs from 320 steps on.
+- **Deviations:** as in the previous entry: the causal importance function runs without RMS normalization (as in the code that trained this decomposition), not as in the paper code `vpd-paper`; 5 evaluation batches, not 1.
+
+Prediction (Jack): "I think it'll get bigger as we scale it by n_steps, if we're adopting new methodology. Pooling weights from all sources, maybe by an order of 1-2 x" (written 2026-11-14, before the run)
+Interpretation (Jack):
+
+## 2026-11-22: per-document sources for the training adversary (task 5a)
+
+- **Task:** add a per-document source scope to persistent PGD in the adversarial reconstruction loss: source shape (B, 1, C+1), one source per subcomponent per sequence, shared by all its tokens. The paper code offers (1,1,C+1) `single_source`, (1,T,C+1) `broadcast_across_batch`, (N,T,C+1) `repeat_across_batch` and (B,T,C+1) `per_batch_per_position`. The +1 is the source for the weight-delta mask.
+- **Code:** commit `f8250125b` (per-document sources: wrapper, CPU check and smoke config), on `sprint1`, not pushed. Nothing under `param_decomp/` is edited.
+- **Where persistent PGD keeps its sources** (`param_decomp/persistent_pgd.py`):
+  - created in `PersistentPGDState.__init__` (:128-172): `match cfg.scope` picks the leading dims (:148-161), sources start U(0,1) (:163-170)
+  - gradients in `get_grads` (:174-182); the all-reduce across GPUs is skipped only for `per_batch_per_position` (:138)
+  - updated in `step` (:184-195): Adam (:91-104), then clamp to [0, 1]
+  - expanded to (B, T, C+1) in `get_ppgd_mask_infos` (:288-297): if the leading dim is 1 or B it uses `expand`, so (B,1,C+1) already works
+  - the scope in the YAML is a pydantic tagged union (`param_decomp/configs.py:506-541`); a new scope name would need a method-code edit
+- **Learning rates in `ss_llama_simple_mlp-2L.yaml`:** sources: Adam, 0.01 constant after a warmup over 2.5% of steps, beta1 0.5, beta2 0.99 (:51-60). Decomposition (subcomponents and causal importance function): 3e-4, cosine decay to 3e-5 (:69-81).
+- **Implementation:** `jack/run_per_document_ppgd.py` wraps `PersistentPGDState.__init__`: it runs the original, keeps only the first position of each source (`[:, :1]`) and resets Adam's state. The YAML must keep `scope: per_batch_per_position` (asserted), which also keeps the no-all-reduce behaviour. The entry point is the same `main` as `param_decomp/experiments/lm/lm_decomposition.py`.
+- **CPU check:** `CUDA_VISIBLE_DEVICES= python -m jack.check_per_document_ppgd`. Goodfire's SimpleStories decomposition (`s-eab2ace8`, local copy), 2 random sequences × 16 tokens, all 12 matrices, fp32, all layers attacked.
+
+| What was checked | Compared against | Result |
+|---|---|---|
+| Shape of each source | (B, 1, C+1) | (2, 1, 1153) for c_fc (C 1152): passed |
+| Mask at each token | causal importance + (1 − causal importance) × the sequence's one source; the weight-delta mask equals the source's last entry at every token | exact match: passed |
+| Adversarial reconstruction loss (KL) | per-position run with the per-document values copied to every token | 1.053837 vs 1.053837 |
+| Source gradient | per-position gradient summed over the sequence's 16 tokens | max abs difference 0.0: passed |
+
+- **Smoke test: not run.** No local GPU; renting one needs Jack's approval. Command: `python jack/run_per_document_ppgd.py jack/configs/ss2L_per_document_smoke.yaml` (`ss2L_timing.yaml` with `steps: 200`, `train_log_freq: 100`, so losses log at steps 0, 100 and 200). Estimate from the task 4 timing: under 15 min on one H100, about $1–3 with setup. To report: losses at steps 0, 100, 200, wall time, peak GPU memory.
+- **Second config (uncommitted), with Goodfire's current adversary settings:** `jack/configs/ss2L_per_document_goodfire_hparams_smoke.yaml`. Same as the smoke config except source learning rate 0.02 (was 0.01), Adam beta1 0.01 (was 0.5), and `PersistentPGDReconSubsetLoss` with `uniform_k_subset` routing (a random subset of layers attacked each step) instead of `PersistentPGDReconLoss` (all layers). Not transferable by config: Goodfire's `adv_fraction` 0.9 and its pool of 4 sources per batch slot.
+- **Deviations / things to know:**
+  - A source belongs to a batch slot, not a document: slot b gets a new sequence every step, as with per-position sources.
+  - The paper config trains with `PersistentPGDReconLoss` (all layers); Goodfire's training code for the SimpleStories decomposition used the subset version.
+  - The smoke configs use the paper code's causal importance function (with RMS normalization). That doesn't matter here, because training starts the decomposition from scratch.
+
+Prediction (Jack):
+Interpretation (Jack):
+
+## 2026-12-05: multi-level sources for persistent PGD (task 5b, step 2 of 6)
+
+- **Task:** add three source levels to persistent PGD (batch, document, position) with separate Adam states, as a `jack/` monkeypatch, and check it on CPU. No GPU, no training run.
+- **Code:** commit `90a6ce2b7` (multi-level sources: wrapper, CPU checks, T1/T2a/T2b configs), on `sprint1`, not pushed. It builds on `f8250125b` (task 5a, per-document sources). Nothing under `param_decomp/` is edited.
+- **Files changed:** `jack/run_multilevel_ppgd.py` (new), `jack/check_multilevel_ppgd.py` (new), `jack/configs/ss2L_multilevel_T1.yaml`, `..._T2a.yaml`, `..._T2b.yaml` (new), this notebook entry (uncommitted, like the entries before it).
+
+### Recon
+
+1. **Git:** branch `sprint1`; `f8250125b` is in the history (it was HEAD before this step). Untracked before this step: `jack/PROJECT.md`, `jack/check_without_ci_rmsnorm.py`, `jack/pgd_constant_step.py`, `jack/time_lm_decomposition.py`, `jack/configs/ss2L_per_document_goodfire_hparams_smoke.yaml`; `jack/notebook.md` modified.
+2. **Step 1 report:** it is not in this notebook; it was written to the review artifact and the chat (2026-11-26). Differences between its plan and this prompt:
+   - Step 1 proposed patching the five methods on `PersistentPGDState`. Here they are overridden in a subclass, `MultiLevelPPGDState`, and the name `PersistentPGDState` inside `param_decomp/run_param_decomp.py` is replaced by a factory, so the base class stays unpatched and 5a and 5b can run in one process (needed for check 1).
+   - Step 1 left `get_grads` unchanged; here it is overridden (per-level keys and the per-token probe).
+   - Step 1 offered two ways to combine levels, (i) sum then clip, (ii) sum in logit space. This prompt specifies a third: plain sum, no clip in the forward pass, nested projection after every update.
+   - Step 1 did not reset `r_pos` each step; this prompt does. The reset is in `update_lr`, the first persistent PGD call in each step.
+3. **Order of operations** (`param_decomp/run_param_decomp.py`), confirmed:
+   - `277  ppgd_states[ppgd_cfg].update_lr(step, config.steps)`
+   - `297  ppgd_states[ppgd_cfg].warmup(` (n_warmup_steps updates; `persistent_pgd.py:224 all_layers = AllLayersRouter()`)
+   - `305  losses = compute_losses(` → `losses.py:189 loss = ppgd_states[cfg].compute_recon_loss(` (the decomposition's forward pass, using the post-warm-up sources)
+   - `329  cfg: ppgd_states[cfg].get_grads(losses[cfg], retain_graph=True)`
+   - `333  total_loss.backward()`
+   - `336  ppgd_states[ppgd_cfg].step(ppgd_grads[ppgd_cfg])` (first used at the next step)
+   - The five methods in `param_decomp/persistent_pgd.py`: `__init__` :128, `get_grads` :174, `step` :184, `get_effective_sources` :197, `update_lr` :207 (also `warmup` :211, which calls the others and is not overridden).
+4. **How 5a initialises and how its check loads data:**
+   - 5a calls the original `PersistentPGDState.__init__`, which draws `167 source_data = init_fn(source_shape, device=device)` with `163 init_fn = torch.randn if self._use_sigmoid_parameterization else torch.rand`, so `torch.rand` of shape (B,T,C+1) per matrix, in `module_to_c` order, from the global torch RNG. It then keeps `[:, :1].clone()` and resets Adam.
+   - `jack/check_per_document_ppgd.py` loads `s-eab2ace8` (Goodfire's SimpleStories decomposition) from `~/goodfire/s-eab2ace8_local/model_400000.pth` with `ParamDecompRunInfo.from_path` + `ComponentModel.from_run_info`. Its data are 2 × 16 **random token IDs** (`torch.randint(0, 4019, ...)`), not SimpleStories text, and it does **not** use the no-RMS-norm causal importance function. This step's check uses the same random tokens but does swap in the no-RMS-norm function.
+5. **Configs and checkpoints:**
+   - Paper YAML `param_decomp/experiments/lm/ss_llama_simple_mlp-2L.yaml`: `64 n_warmup_steps: 2`, `87 train_log_freq: 200`, `93 save_freq: null`. 5a's configs are in `jack/configs/` (`ss2L_per_document_smoke.yaml`: 200 steps, `train_log_freq: 100`).
+   - Checkpoints: `run_param_decomp.py:418 (config.save_freq is not None and step % config.save_freq == 0 and step > 0)` or the last step, then `423 save_file(component_model.state_dict(), out_dir / f"model_{step}.pth")`, with `469 out_dir = PARAM_DECOMP_OUT_DIR / "decompositions" / run_id` (default `~/param_decomp_out/decompositions/<run_id>/`).
+   - Extra state without editing `param_decomp/`: `save_file` is imported into `run_param_decomp`'s namespace, so the wrapper replaces `rpd.save_file` with a version that also writes the levels whenever a `model_*.pth` is saved.
+   - All facts in the prompt's Context section checked out.
+
+### What was built
+
+- **Levels**, per decomposed matrix, each with the +1 weight-delta entry:
+  - `r_batch` (1,1,C+1), persistent, starts at 0
+  - `r_doc` (B,1,C+1), persistent per batch slot, starts with 5a's values: the same base `__init__` call and RNG, then `[:, :1]`
+  - `r_pos` (B,T,C+1), reset to 0 with a fresh Adam state (m, v, step count) at the start of every step, before the warm-ups
+- **Effective source:** the plain sum of the active levels; no clip in the forward pass.
+- **Projection** after every update (warm-ups and main): `r_batch` to [0,1], then `r_doc` to [−r_batch, 1−r_batch], then `r_pos` to [−(r_batch+r_doc), 1−(r_batch+r_doc)]. An inactive level counts as 0, so T1's `r_doc` is clamped to [0,1] as in 5a.
+- **Adam per level**, settings in `DEFAULT_LEVEL_SETTINGS` in `jack/run_multilevel_ppgd.py` (lr 0.01, beta1 0.5, beta2 0.99 for every level), overridden per config.
+- **Langevin hook for step 3:** in `MultiLevelPPGDState.step`, the line after each level's `optimizer.step(...)` and before `self._project()` is marked; adding `sqrt(2 * lr_level * T) * xi` for the batch and doc levels there is one line. Not implemented.
+- **Configs** (`jack/configs/`), each a copy of the 5a smoke config (200 steps, `train_log_freq: 100`, `n_warmup_steps: 2`) with `save_freq: 40` and a `multilevel_ppgd:` section:
+  - `ss2L_multilevel_T1.yaml`: `levels: [doc]` (5a through the new code)
+  - `ss2L_multilevel_T2a.yaml`: `levels: [batch, doc]`
+  - `ss2L_multilevel_T2b.yaml`: `levels: [batch, doc, pos]`, `pos` lr 0.25
+- **Command (not run):** `python jack/run_multilevel_ppgd.py jack/configs/ss2L_multilevel_T2b.yaml`
+- **Checkpoints:** `ppgd_levels_{step}.pt` next to each `model_{step}.pth` in `~/param_decomp_out/decompositions/<run_id>/` (or under `$PARAM_DECOMP_OUT_DIR`). With 200 steps and `save_freq: 40`: steps 40, 80, 120, 160, 200. Each file holds, for every persistent level (batch and/or doc; T1 has doc only), the level tensors and Adam's m, v and step count. The wrapper asserts `steps / save_freq >= 5`. `MultiLevelPPGDState.load_checkpoint` reloads one; resuming a training run from it is not wired up.
+- **Logging** every `train_log_freq` steps, per matrix and as `/mean` over the 12 matrices, added to the training metrics (printed, written to `metrics.jsonl`, and sent to W&B when enabled):
+  - (a) `train/ppgd/{level}/mean_abs_change_per_update/...`
+  - (b) `train/ppgd/frac_in_0.875_1/...`, `frac_exactly_0/...`, `frac_exactly_1/...`
+  - (c) `train/ppgd/grad_snr_all_tokens/...`, `grad_snr_per_doc/...`
+  - (d) `train/l0/mean` (the loop already logs `train/l0/<matrix>`)
+
+### Checks
+
+`CUDA_VISIBLE_DEVICES= python -m jack.check_multilevel_ppgd`. Goodfire's SimpleStories decomposition with the no-RMS-norm causal importance function, 2 random sequences × 16 tokens, all 12 matrices, fp32, all layers attacked, seed 0. About 9 s on CPU.
+
+| Check | Compared against | Max abs difference |
+|---|---|---|
+| 1a T1 sources at step 0 | 5a's sources, same seed | 0 |
+| 1b T1 sources after 20 updates | 5a after 20 updates | 0 |
+| 1c T1 adversarial reconstruction loss (KL) after 20 updates | 5a's loss (2.269145) | 0 |
+| 2a T2a effective source at step 0 | T1's effective source | 0 |
+| 2b T2a loss at step 0 | T1's loss (0.950735) | 0 |
+| 3a `r_doc` gradient | per-token gradient summed over each document's 16 tokens | 0 |
+| 3b `r_batch` gradient | per-token gradient summed over all 32 tokens | 2.3e-10 (float32 summation order) |
+| 3c `r_pos` gradient | per-token gradient | 0 |
+| 4a effective source after projecting random levels (each N(0, 9)) | the range [0, 1] | min 0, max − 1 = 0 |
+| 4b effective source of T2b after 20 updates | the range [0, 1] | min 0, max − 1 = 0 |
+| 5 checkpoint round trip, T1 / T2a / T2b | the saved levels and Adam m, v; step counts asserted equal | 0 / 0 / 0 |
+
+Checks 3 used T2b after 3 updates; the per-token gradient comes from the zero-valued probe. One logged step on the same toy batch gave, as means over matrices: fraction in [0.875, 1] 0.130, exactly 0 0.0008, exactly 1 0.0014, SNR over all tokens 0.157, SNR per document 0.225, mean absolute change per update 0.0006 (batch), 0.0012 (doc), 0.029 (pos). These are only to show the logging runs; random tokens, 4 updates.
+
+### Decisions this prompt did not specify
+
+- **Where `levels` lives:** `Config` forbids extra fields, so it is a top-level `multilevel_ppgd:` section that the wrapper removes before parsing; the rest of the YAML goes to `lm_decomposition.main(config_json=...)`.
+- **Per-level learning rate schedule:** each level uses the YAML's source schedule (warm-up over 2.5% of steps, then constant) with `start_val` replaced by the level's lr; `eps` from the YAML.
+- **Smoke-length configs:** T1, T2a and T2b copy the 5a smoke config (200 steps); the training causal importance function is the paper code's (with RMS normalisation), as in 5a, because training starts from scratch.
+- **Base allocation:** the base `__init__` still draws the per-position (B,T,C+1) values (needed for the same RNG stream as 5a); its unused sources and Adam state are deleted afterwards.
+- **Main pass vs warm-up:** the main pass is recognised as `get_grads(..., retain_graph=True)` (training loop :329); warm-ups call it with `retain_graph=False` (`persistent_pgd.py:229`). Statistics are taken only on the main pass of a logged step.
+- **Per-token gradients:** taken from a zero-valued (B,T,C+1) probe added to the effective source on logged steps, for every config, T2b included (where it equals the `r_pos` gradient exactly, check 3c).
+- **Gradient SNR:** per coordinate, |mean| / standard deviation (unbiased) of the per-token gradients over the token set; averaged over coordinates (and over documents for "per document"); coordinates with standard deviation 0 are left out. There is no SNR for the position level, since each position has one token.
+- **(a) Mean absolute change:** the mean over elements of |change| after projection, averaged over the updates in the logged step (3: 2 warm-ups and the main update).
+- **(b) Fractions:** computed on the effective source used in the decomposition's forward pass (after the warm-ups, before the main update), on the unbroadcast sum.
+- **Checkpoints hold the batch and doc levels only:** `r_pos` is reset every step, so there is nothing persistent to save.
+- **Check data:** random token IDs as in the 5a check, with the no-RMS-norm causal importance function.
+
+### Not tested and open points
+
+- The hooks into the training loop (the factory that replaces `PersistentPGDState`, and the `save_file` and `local_log` wrappers) only run in a training run, which this step did not allow.
+- The committed check imports `jack/check_without_ci_rmsnorm.py`, which is still untracked; a fresh clone at `90a6ce2b7` can't run the check until that file is committed.
+
+Prediction (Jack):
+Interpretation (Jack):
