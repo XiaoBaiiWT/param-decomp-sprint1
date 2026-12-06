@@ -26,6 +26,10 @@ DEFAULT_LEVEL_SETTINGS = {level: {"lr": 0.01, "beta1": 0.5, "beta2": 0.99} for l
 HIGH_SOURCE_RANGE = (0.875, 1.0)
 
 
+class RunGuardError(RuntimeError):
+    pass
+
+
 def snr(grads: Tensor, dims: tuple[int, ...]) -> float:
     mean, std = grads.mean(dims), grads.std(dims)
     valid = std > 0
@@ -95,6 +99,9 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
         self._last_effective: dict[str, Tensor] = {}
         self._abs_changes: dict[tuple[str, str], list[float]] = {}
         self._log: dict[str, float] = {}
+        self._updates_since_lr: int | None = None
+        self._n_warmup_updates = 0
+        self._n_main_updates = 0
 
     def _new_optimizer(self, level: str) -> persistent_pgd.AdamPGDOptimizer:
         optimizer = persistent_pgd.AdamPGDOptimizer(self._optimizer_cfgs[level])
@@ -112,6 +119,9 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
             optimizer.set_lr(get_scheduled_value(step, total_steps, schedule))
 
         self._is_log_step = step % self._log_freq == 0
+        self._updates_since_lr = 0
+        self._n_warmup_updates = 0
+        self._n_main_updates = 0
         self._abs_changes = {}
         self._probe = (
             {
@@ -137,13 +147,38 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
     def get_grads(self, loss: Tensor, retain_graph: bool = True) -> dict[str, Tensor]:
         keys = [(level, k) for level in self.active_levels for k in self.r[level]]
         inputs = [self.r[level][k] for level, k in keys]
-        is_main_pass = retain_graph and bool(self._probe)
+        is_main_update = self._classify_update(retain_graph)
+        is_main_pass = is_main_update and bool(self._probe)
         if is_main_pass:
             inputs += list(self._probe.values())
         grads = torch.autograd.grad(loss, inputs, retain_graph=retain_graph)
         if is_main_pass:
             self._record_main_pass_stats(dict(zip(self._probe, grads[len(keys) :], strict=True)))
         return {f"{level}/{k}": g for (level, k), g in zip(keys, grads[: len(keys)], strict=True)}
+
+    def _classify_update(self, retain_graph: bool) -> bool:
+        """After update_lr, updates 1..n_warmup_steps are warm-ups and the next is the main one."""
+        position = self._updates_since_lr
+        if position is None:
+            raise RunGuardError("source update before the first update_lr call")
+        if position > self._n_warmup_steps:
+            raise RunGuardError(
+                f"source update {position + 1} since update_lr; expected "
+                f"{self._n_warmup_steps} warm-ups and 1 main update"
+            )
+        is_main_update = position == self._n_warmup_steps
+        if is_main_update != retain_graph:
+            raise RunGuardError(
+                f"source update {position + 1} since update_lr is a "
+                f"{'main update' if is_main_update else 'warm-up'} by position, but get_grads "
+                f"was called with retain_graph={retain_graph}"
+            )
+        self._updates_since_lr = position + 1
+        if is_main_update:
+            self._n_main_updates += 1
+        else:
+            self._n_warmup_updates += 1
+        return is_main_update
 
     def step(self, grads: dict[str, Tensor]) -> None:
         with torch.no_grad():
@@ -218,6 +253,8 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
                     {k: sum(c) / len(c) for (lv, k), c in self._abs_changes.items() if lv == level},
                 )
             )
+        self._log["train/ppgd/n_warmup_updates"] = self._n_warmup_updates
+        self._log["train/ppgd/n_main_updates"] = self._n_main_updates
         log, self._log = self._log, {}
         return log
 
@@ -251,7 +288,20 @@ def checkpoint_path(model_path: Path) -> Path:
     )
 
 
-def run(config_path: str) -> None:
+def check_loop_states(ppgd_states: dict[Any, Any]) -> None:
+    if not ppgd_states or not all(isinstance(s, MultiLevelPPGDState) for s in ppgd_states.values()):
+        raise RunGuardError(
+            "the training loop's persistent PGD states are "
+            f"{[type(s).__name__ for s in ppgd_states.values()]}, not MultiLevelPPGDState"
+        )
+
+
+def check_levels_file_written(model_path: Path) -> None:
+    if not checkpoint_path(model_path).exists():
+        raise RunGuardError(f"{checkpoint_path(model_path)} was not written next to {model_path}")
+
+
+def run(config_path: str, min_checkpoints: int = 5) -> None:
     config = yaml.safe_load(Path(config_path).read_text())
     multilevel = config.pop("multilevel_ppgd")
     levels = multilevel["levels"]
@@ -261,7 +311,8 @@ def run(config_path: str) -> None:
     }
     assert config["save_freq"] is not None
     assert (
-        config["steps"] % config["save_freq"] == 0 and config["steps"] // config["save_freq"] >= 5
+        config["steps"] % config["save_freq"] == 0
+        and config["steps"] // config["save_freq"] >= min_checkpoints
     )
 
     states: list[MultiLevelPPGDState] = []
@@ -276,18 +327,26 @@ def run(config_path: str) -> None:
         states.append(state)
         return state
 
-    save_file, local_log = rpd.save_file, rpd.local_log
+    def the_state() -> MultiLevelPPGDState:
+        if len(states) != 1:
+            raise RunGuardError(f"{len(states)} MultiLevelPPGDState objects were built, expected 1")
+        return states[0]
+
+    save_file, local_log, compute_losses = rpd.save_file, rpd.local_log, rpd.compute_losses
+
+    def compute_losses_checked(**kwargs: Any) -> Any:
+        check_loop_states(kwargs["ppgd_states"])
+        return compute_losses(**kwargs)
 
     def save_file_with_levels(data: Any, path: Path | str, **kwargs: Any) -> None:
         save_file(data, path, **kwargs)
         if Path(path).name.startswith("model_"):
-            (state,) = states
-            torch.save(state.checkpoint(), checkpoint_path(Path(path)))
+            torch.save(the_state().checkpoint(), checkpoint_path(Path(path)))
+            check_levels_file_written(Path(path))
 
     def local_log_with_levels(data: dict[str, Any], step: int, out_dir: Path) -> None:
         if "train/loss/total" in data:
-            (state,) = states
-            extra = state.pop_log()
+            extra = the_state().pop_log()
             l0 = [v for k, v in data.items() if k.startswith("train/l0/")]
             extra["train/l0/mean"] = sum(l0) / len(l0)
             for k, v in extra.items():
@@ -298,6 +357,7 @@ def run(config_path: str) -> None:
     rpd.PersistentPGDState = make_state
     rpd.save_file = save_file_with_levels
     rpd.local_log = local_log_with_levels
+    rpd.compute_losses = compute_losses_checked
     main(config_json=json.dumps(config))
 
 

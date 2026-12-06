@@ -169,6 +169,8 @@ def main() -> None:
             f"{max((g[('pos', k)] - per_token[k]).abs().max().item() for k in names):.3e}",
         )
     )
+    for _ in range(t2b._n_warmup_steps):
+        t2b.step(t2b.get_grads(s.loss(t2b), retain_graph=False))
     t2b.step(t2b.get_grads(s.loss(t2b), retain_graph=True))
     log = t2b.pop_log()
     print("log keys (means):", {k: round(v, 4) for k, v in log.items() if k.endswith("/mean")})
@@ -220,8 +222,78 @@ def main() -> None:
             )
         )
 
+    # 6. Run guards
+    rows.append(
+        (
+            "6a guard a: loop holds an unswapped PersistentPGDState",
+            guard_error(lambda: ml.check_loop_states({"cfg": s.state_5a()})),
+        )
+    )
+    rows.append(
+        (
+            "6a' guard a: loop holds a MultiLevelPPGDState (control)",
+            guard_error(lambda: ml.check_loop_states({"cfg": s.state("T1")})),
+        )
+    )
+    missing = CKPT_DIR / "model_999.pth"
+    rows.append(
+        (
+            "6b guard b: ppgd_levels file missing at a checkpoint",
+            guard_error(lambda: ml.check_levels_file_written(missing)),
+        )
+    )
+    rows.append(
+        (
+            "6c guard c: main update (retain_graph=True) in a warm-up position",
+            guard_error(lambda: call_sequence(s, [True])),
+        )
+    )
+    rows.append(
+        (
+            "6c guard c: warm-up (retain_graph=False) in the main position",
+            guard_error(lambda: call_sequence(s, [False, False, False])),
+        )
+    )
+    rows.append(
+        (
+            "6c guard c: an extra update after the main update",
+            guard_error(lambda: call_sequence(s, [False, False, True, False])),
+        )
+    )
+    rows.append(
+        (
+            "6c guard c: update before any update_lr",
+            guard_error(lambda: call_sequence(s, [False], update_lr_first=False)),
+        )
+    )
+    rows.append(
+        (
+            "6c' guard c: 2 warm-ups then 1 main, twice (control)",
+            guard_error(lambda: call_sequence(s, [False, False, True], n_steps=2)),
+        )
+    )
+
     for check, result in rows:
         print(f"{check:<75} {result}")
+
+
+def guard_error(fn: Any) -> str:
+    try:
+        fn()
+    except ml.RunGuardError as e:
+        return f"RunGuardError: {e}"
+    return "no error"
+
+
+def call_sequence(
+    s: Setup, retain_graphs: list[bool], update_lr_first: bool = True, n_steps: int = 1
+) -> None:
+    state = s.state("T2b")
+    for step in range(n_steps):
+        if update_lr_first:
+            state.update_lr(step, TOTAL_STEPS)
+        for retain_graph in retain_graphs:
+            state.step(state.get_grads(s.loss(state), retain_graph=retain_graph))
 
 
 if __name__ == "__main__":
