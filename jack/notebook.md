@@ -548,3 +548,95 @@ Checks 3 used T2b after 3 updates; the per-token gradient comes from the zero-va
 
 Prediction (Jack):
 Interpretation (Jack):
+
+## 2026-12-06: multi-level sources inside the real training loop on CPU, and run guards (task 5b, step 3a)
+
+- **Task:** run step 2's `MultiLevelPPGDState` through Goodfire's training loop (`param_decomp/run_param_decomp.py`) on CPU, and add permanent run guards. No new features, no GPU.
+- **Commits** (on `sprint1`, not pushed):
+  - `c3f4420f1` (project files): `jack/PROJECT.md`, `jack/check_without_ci_rmsnorm.py`, `jack/pgd_constant_step.py`, `jack/time_lm_decomposition.py`, `jack/configs/ss2L_per_document_goodfire_hparams_smoke.yaml`, `jack/notebook.md` up to the 2026-12-05 entry. Scanned first for keys, tokens, passwords and signed URLs; none found (the only hit is a sentence saying `WANDB_API_KEY` was unset). Nothing left out.
+  - `8809379ab` (guards): `jack/run_multilevel_ppgd.py` (guards), `jack/check_multilevel_ppgd.py` (guard checks), `jack/verify_multilevel_cpu_run.py` (new), `jack/configs/ss2L_multilevel_T1_cpu_loop.yaml`, `_T2a_cpu_loop.yaml`, `_T2b_cpu_loop.yaml` (new).
+  - This notebook entry: committed separately after this entry.
+
+### Recon
+
+All facts in the prompt's Context section checked out.
+
+1. **Construction and the factory swap.**
+   - `run_param_decomp.py:43 from param_decomp.persistent_pgd import PersistentPGDState` binds the name in `run_param_decomp`'s module globals at import time.
+   - `:247 ppgd_cfg: PersistentPGDState(` inside `optimize()` looks that global up when the line runs, not at import.
+   - `jack/run_multilevel_ppgd.py` sets `rpd.PersistentPGDState = make_state` before calling `lm_decomposition.main`, which reaches `optimize()` through `rpd.run_experiment`. The swap is in place before `:247` runs, so it takes effect.
+   - The loop does hold a pre-swap reference in the sense of the from-import, but it is the module global that the swap replaces. No other module constructs the state: `losses.py:42` and `eval.py:84` import the name for type annotations only.
+2. **Checkpoints and log lines.**
+   - `:61 from param_decomp.utils.run_utils import generate_run_id, save_file`, called at `:423 save_file(component_model.state_dict(), out_dir / f"model_{step}.pth")`.
+   - `:59 ... import get_grad_norms_dict, local_log`, called at `:362 local_log(batch_log_data, step, out_dir)` (train) and `:403 local_log(metrics, step, out_dir)` (eval).
+   - All three are module-global lookups in `run_param_decomp`, so the `rpd.save_file` and `rpd.local_log` wrappers sit on the path the loop calls. The same holds for `:35 from param_decomp.losses import compute_losses` (`:305`), which guard a wraps.
+3. **Smallest settings** (all in the YAML; `Config` fields unless noted):
+   - `batch_size` (PositiveInt) 2; `task_config.max_seq_len` (PositiveInt) 16; `steps` (NonNegativeInt) 4; `save_freq` (PositiveInt or null) 2; `train_log_freq` (PositiveInt) 1
+   - evaluation can't be switched off: step 0 always evaluates, since `step % eval_freq == 0`. Smallest: `eval_freq` 4 and `slow_eval_freq` 4 (must be a multiple of `eval_freq`, `configs.py:1126`), `slow_eval_on_first_step: false`, `eval_batch_size` 2, `n_eval_steps` 1, `eval_metric_configs: []`. The training losses other than persistent PGD are still evaluated at steps 0 and 4.
+   - `faithfulness_warmup_steps` 0
+   - The command line takes only `config_path` (and `--min_checkpoints`, see Decisions); overrides go in the YAML.
+4. **Loss, router, Adam.**
+   - T1, T2a and T2b use `classname: PersistentPGDReconLoss`, so the main pass uses `AllLayersRouter` (`persistent_pgd.py:273-274`), all layers. The warm-ups also use all layers (`:224`). No config uses `uniform_k_subset`.
+   - Warm-ups and the main update share one Adam state per level (`self.optimizers[level]`): its step count goes up by 3 per training step (2 warm-ups + 1 main). The position level's Adam state is rebuilt at every `update_lr`, so it sees only that step's 3 updates.
+
+### Guards (permanent, on in every run)
+
+Each raises `RunGuardError` (a `RuntimeError`, so it can't be disabled with `python -O`).
+
+- **a. State type:** `rpd.compute_losses` is wrapped; every call checks that every value of the loop's `ppgd_states` is a `MultiLevelPPGDState` (`check_loop_states`). It first runs at step 0, after the warm-ups and before the decomposition's forward pass.
+- **b. Levels file:** after each `model_{step}.pth` is saved, it checks that `ppgd_levels_{step}.pt` exists beside it (`check_levels_file_written`). Every checkpoint, not only the first. It also raises if the factory built 0 or more than 1 state.
+- **c. Warm-up/main order:** `update_lr` resets a counter. In `get_grads`, the 1st to n_warmup_steps-th updates since `update_lr` must have `retain_graph=False` and the next must have `retain_graph=True`. Any mismatch, any extra update, or an update before the first `update_lr` raises. The main pass (where logging statistics are taken) is now recognised by this position, not by `retain_graph` alone. The counts are logged as `train/ppgd/n_warmup_updates` and `train/ppgd/n_main_updates`.
+
+### Checks
+
+`CUDA_VISIBLE_DEVICES= python -m jack.check_multilevel_ppgd` (about 14 s). Step 2's checks 1–5 still give the same results (0, except 3b 2.3e-10).
+
+| Check | Expected | Result |
+|---|---|---|
+| 6a loop holds an unswapped `PersistentPGDState` | guard a raises | raises: "the training loop's persistent PGD states are ['PersistentPGDState'], not MultiLevelPPGDState" |
+| 6a′ loop holds a `MultiLevelPPGDState` (control) | no error | no error |
+| 6b `ppgd_levels` file missing at a checkpoint | guard b raises | raises |
+| 6c main update (`retain_graph=True`) in a warm-up position | guard c raises | raises: "update 1 ... is a warm-up by position" |
+| 6c warm-up (`retain_graph=False`) in the main position | guard c raises | raises: "update 3 ... is a main update by position" |
+| 6c an extra update after the main update | guard c raises | raises: "update 4 ...; expected 2 warm-ups and 1 main" |
+| 6c update before any `update_lr` | guard c raises | raises |
+| 6c′ 2 warm-ups then 1 main, twice (control) | no error | no error |
+
+Check 3's statistics call in the check script now does 2 warm-ups before its main update, as guard c requires.
+
+### CPU runs of the training loop
+
+- **Command:** `CUDA_VISIBLE_DEVICES= python jack/run_multilevel_ppgd.py jack/configs/ss2L_multilevel_<T>_cpu_loop.yaml --min_checkpoints 2`, then `python -m jack.verify_multilevel_cpu_run <config> jack/outputs/cpu_loop/<T>.log`.
+- **Overrides** from `ss2L_multilevel_<T>.yaml`: the settings in Recon 3, plus `autocast_bf16: false`, `task_config.train_data_split: train[:512]` and `eval_data_split: test[:64]`.
+- **First attempt stopped:** T1 with the full training split was stopped by the 5-minute limit while still tokenising the 2.1M-story split before step 0 (about 1% done after 10 s at 10 processes). It never reached training. The split slices fixed this.
+- The loop runs steps 0–4 (`range(steps + 1)`); checkpoints at steps 2 and 4.
+
+| Run | Wall time | State the loop holds | Levels files written; reload into a fresh state | Warm-up / main updates at steps 0–4 | Guard errors | Step 2's log lines |
+|---|---|---|---|---|---|---|
+| T1 [doc] | 29 s | `MultiLevelPPGDState` (guard a passed at every step) | `ppgd_levels_2.pt`, `_4.pt`: doc level, Adam step count 9 and 15; max abs difference 0, step counts equal | 2 / 1 at every step | none | present at all 5 steps |
+| T2a [batch, doc] | 18 s | same | same files: batch and doc, step counts 9 and 15; difference 0 | 2 / 1 at every step | none | present |
+| T2b [batch, doc, pos], pos lr 0.25 | 20 s | same | same files: batch and doc (pos is not saved), step counts 9 and 15; difference 0 | 2 / 1 at every step | none | present, with a pos-level change line |
+
+- "Reload" means: load each file into a newly built state (shapes from the file, batch 2 × 16) and compare every level tensor, Adam m and v, and step count with the file.
+- Adam step count 9 at step 2 = 3 training steps (0, 1, 2) × 3 updates; 15 at step 4 = 5 × 3. The checkpoint is written after that step's main update.
+- "Log lines": every key from step 2 appears in each step's `metrics.jsonl` row and in the printed log:
+  - mean absolute change per update for each active level
+  - fraction of sources in [0.875, 1], exactly 0 and exactly 1
+  - gradient SNR over all tokens and per document
+  - `train/l0/mean`
+  - the two update counts
+- Persistent PGD loss at steps 0–4, for the record (random 2 × 16 batches, 4 steps, no meaning beyond "it runs"):
+  - T1 14.71, 13.66, 12.13, 11.06, 12.37
+  - T2a 16.57, 16.97, 17.11, 18.41, 27.25
+  - T2b 54.54, 56.91, 56.26, 54.82, 57.19
+- Outputs: logs in `jack/outputs/cpu_loop/`; run directories `~/param_decomp_out/decompositions/p-cf8d5980` (T1), `p-18d63046` (T2a), `p-ba07ced3` (T2b).
+
+### Decisions this prompt did not specify
+
+- **Guard a's hook:** it wraps `compute_losses`, the first loop function that receives `ppgd_states`. So it fires at step 0 after the 2 warm-ups, not before them; the warm-ups only change sources.
+- **Guard b scope:** checks every checkpoint, not only the first.
+- **Guard c extras:** also raises on an update after the main update and on an update before the first `update_lr`. It doesn't raise when a step ends with fewer than 3 updates, because step 2's checks update the state once per `update_lr`.
+- **`--min_checkpoints` (default 5):** a new command-line option, since 4 steps with a checkpoint every 2 gives 2 checkpoints and step 2's rule asserted at least 5. Real runs keep the default.
+- **CPU-loop configs:** committed as their own YAML files rather than command-line overrides, since the wrapper's command line takes only a config path.
+- **Data slices** (`train[:512]`, `test[:64]`) and `autocast_bf16: false`: for CPU speed. The slices are passed unchanged to Hugging Face `load_dataset` (`param_decomp/data.py:189-192`).
+- **Reload test:** compares a freshly built state after `load_checkpoint` with the file. The live state at save time isn't available after the run, but step 2's check 5 already covered a live round trip.
