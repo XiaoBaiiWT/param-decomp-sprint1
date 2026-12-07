@@ -1,6 +1,6 @@
 # Project status (Jack, Sprint 1)
 
-The single place to check the state of Jack's project: where things stand, what it costs, and what is open. Details and raw numbers are in `jack/notebook.md`. Rules for agents are in `CLAUDE.local.md`. Last updated 2026-12-06.
+The single place to check the state of Jack's project: where things stand, what it costs, and what is open. Details and raw numbers are in `jack/notebook.md`. Rules for agents are in `CLAUDE.local.md`. Last updated 2026-12-07.
 
 ## Names used here
 
@@ -24,6 +24,7 @@ The single place to check the state of Jack's project: where things stand, what 
 | 5a Per-document sources for persistent PGD | built and checked on CPU (commit `f8250125b`); 200-step GPU smoke test waiting for approval to rent a GPU. Details in the notebook entry of 2026-11-22 |
 | 5b step 2 Multi-level sources (batch, document, position) | built and checked on CPU (commit `90a6ce2b7`); training-loop hooks untested until a run. Details in the notebook entry of 2026-12-05 |
 | 5b step 3a Multi-level sources in the real training loop, run guards | done on CPU (commits `8809379ab`, `e295fe831`): T1, T2a, T2b ran 4 steps each with 2 warm-ups + 1 main update per step, levels files written and reloaded exactly, no guard errors. Details in the notebook entry of 2026-12-06 |
+| 5b step 5 Scoring scripts: five-scope evaluation (F3), scorer check, pooling test (F5) | built and checked on CPU (commit `0bd37e13e`); GPU runs not started. Estimates on one H100: scorer check about 13 min, F3 about 3.5 h per decomposition, F5 about 15–20 min. Details in the notebook entry of 2026-12-07 |
 
 ## Cost of one 400,000-step run
 

@@ -640,3 +640,118 @@ Check 3's statistics call in the check script now does 2 warm-ups before its mai
 - **CPU-loop configs:** committed as their own YAML files rather than command-line overrides, since the wrapper's command line takes only a config path.
 - **Data slices** (`train[:512]`, `test[:64]`) and `autocast_bf16: false`: for CPU speed. The slices are passed unchanged to Hugging Face `load_dataset` (`param_decomp/data.py:189-192`).
 - **Reload test:** compares a freshly built state after `load_checkpoint` with the file. The live state at save time isn't available after the run, but step 2's check 5 already covered a live round trip.
+
+## 2026-12-07: scoring scripts: five-scope evaluation (F3), scorer check, pooling test (F5) (task 5b, step 5)
+
+- **Task:** build the evaluation adversary at five scopes, the scorer check and the pooling test; test on CPU at toy size only. No GPU used.
+- **Commit:** `0bd37e13e` (scoring scripts), on `sprint1`, not pushed. Files: `jack/score_scopes.py`, `jack/pooling_test.py`, `jack/check_scoring.py` (all new).
+
+### Recon
+
+All facts in the prompt's Context section checked out.
+
+1. **How `pgd_recon_loss` takes a step** (`param_decomp/metrics/pgd_utils.py`):
+   - One step is `r += step_size · sign(∂KL/∂r)`, then `clamp_(0, 1)` (`:63-64`). The loss is the mean KL, sum / n_positions (`:49-50`).
+   - The returned KL comes from one more forward pass after the last step (`:66`).
+   - **Random start:** `torch.rand` for each matrix, in `model.target_module_paths` order (`:28-40`, `:307-308`).
+   - **Scopes:** `unique_per_datapoint` gives shape (B, T, C+1), the per-position scope. `shared_across_batch` gives (1, 1, C+1); its gradient goes through `all_reduce(AVG)`, which does nothing on one GPU (`:53-57`).
+   - It offers no per-document or combined scope, so `jack/score_scopes.py` has its own loop. It copies `_run_pgd_loop` and reuses the repository's forward pass `_forward_with_adv_sources` (`:204-226`). Check a confirms it gives the same result as the repository's PGD.
+2. **The 14 Nov batches** (`jack/pgd_check.py:final_eval_batches`, used by `jack/pgd_constant_step.py`):
+   - **Which batches:** the SimpleStories `test` split, 128 sequences × 512 tokens, loader seed `config.seed + 1` = 1, the run's `dataset_seed`. The loader skips (400,000 / 1,000) × 5 = 2,000 batches and takes the next 5. These are the batches of Goodfire's final evaluation of `s-eab2ace8` (Goodfire's SimpleStories decomposition).
+   - **Seeds and precision:** `torch.manual_seed(seed)` before each search, seeds 0, 1 and 2. bf16 autocast: the run's `autocast_bf16` defaults to true (`configs.py:769`). The causal importance function runs without RMS norm.
+   - **Rebuilding them:** `score_scopes.build_batches` repeats this and takes the 4 batches after them for carry-over. The first call saves all 9 to `jack/outputs/scoring_batches.pt`; later calls reuse that file.
+3. **Scorer-check targets** (640-step rows of `jack/outputs/task3_pgd_constant_step.jsonl`):
+   - **6 of 15** searches exceed KL 0.6. The **median is 0.502984**.
+   - The 6: seed 0 on all 5 batches (4.966, 1.367, 0.805, 1.311, 4.642) and seed 1 on batch 2 (7.663).
+4. **Which causal importance function T1, T2a and T2b train with:** **the one with RMS norm.** This branch's `GlobalSharedTransformerCiFn.forward` applies `F.rms_norm` to each input (`param_decomp/models/components.py:339`), and `jack/run_multilevel_ppgd.py` doesn't patch it. Score them with `--ci_rmsnorm True`. Score `s-eab2ace8` without (`--ci_rmsnorm False`, the default).
+5. **How to run the training adversary against a frozen decomposition:** drive `MultiLevelPPGDState` outside the loop. Reasons:
+   - **The loop changes the decomposition:** it calls `total_loss.backward()` and the decomposition's optimiser steps every step (`run_param_decomp.py:333`, `:440`). Freezing it would need more patches.
+   - **The loop builds its decomposition from the config:** it would need extra wiring to start from `s-eab2ace8`.
+   - **The driver repeats the loop's calls in the same order:** `update_lr`, `warmup` (2 updates, all layers), `compute_recon_loss`, `get_grads(retain_graph=True)`, `step`, as at `:277-336`.
+   - **The order is still checked:** guard c is inside the state, so it stays on.
+
+### CPU checks
+
+`CUDA_VISIBLE_DEVICES= python -m jack.check_scoring`: Goodfire's SimpleStories decomposition, random tokens, 2 sequences × 16 tokens, fp32, 5 steps at step size 0.1; 31 s.
+
+| Check | Compared against | Max abs difference / result |
+|---|---|---|
+| a. Batch-wide scope: final KL | the repository's PGD through `pgd_recon_kl`, same batch, seed 0, 5 steps | 0 (11.913103 vs 11.913103) |
+| a. Batch-wide scope: final sources | the same run's sources, read from `_run_pgd_loop` | 0 |
+| b. Combined scope with r_doc held at 0: KL and effective sources | batch-wide scope, same seed | 0 and 0 |
+| b. Staged scope with f = 1: KL and sources | per-document scope, same seed | 0 and 0 |
+| b. First loss of the per-position stage | KL at the per-document result it starts from (3 per-document steps) | 0 |
+| c. Carry-over applied to the original batch | the original harm (per-document scope) | 0 |
+| d. Pooling test, 5 steps per scope: effective sources | the range [0, 1] | per-document [0, 1]; batch-wide [0, 0.248]; combined [0, 1] |
+| d. Pooling test: updates per step, guard errors | 2 warm-ups + 1 main (asserted every step); guard c on | as expected; no guard error. Adam step count 18 = 6 steps × 3 |
+| d. Pooling test: decomposition | its parameters before the run | 0 change |
+| e. `score_scopes.main`, every scope, K = 2 starts, M = 1 unseen batch, 2 toy batches | finite numbers | 7 runs (3 single scopes, combined, staged at 0.25, 0.5, 0.75), 28 rows, all finite |
+
+The pooling test's rho values on 4 toy steps (median 0.55–0.65) only show that the code runs.
+
+### GPU commands (not run)
+
+Before running, copy to the GPU machine:
+- `~/goodfire/s-eab2ace8_local/`;
+- `jack/outputs/task3_pgd_constant_step.jsonl`, which the scorer check needs;
+- after the first run there, `jack/outputs/scoring_batches.pt`, which must travel with every later scoring run so all decompositions are scored on the same batches.
+
+| Run | Command |
+|---|---|
+| Scorer check (batch-wide, 14 Nov batches and seeds, 640 steps, bf16; prints our 15 KLs next to the 14 Nov ones, the count above 0.6 and the median) | `python -m jack.score_scopes --check` |
+| F3 on `s-eab2ace8` (default budget: 5 batches, K = 8, 640 steps, step 0.1, M = 4, all scopes, staged at 0.25 / 0.5 / 0.75, bf16) | `python -m jack.score_scopes --out_path jack/outputs/f3_s-eab2ace8.csv` |
+| F5 on `s-eab2ace8` (per-document, batch-wide, combined; 24 sequences per batch, N = 2,000, M = 4) | `python -m jack.pooling_test --out_path jack/outputs/f5_s-eab2ace8.jsonl` |
+| F3 on one of our runs (trained with RMS norm) | `python -m jack.score_scopes --checkpoint ~/param_decomp_out/decompositions/<run>/model_<step>.pth --ci_rmsnorm True --out_path ...` |
+
+### Time estimates on one H100 SXM
+
+- **Basis:** the 14 Nov sweep, which took 45.2 s per 640-step search at 128 × 512 (0.0705 s per PGD step, batch-wide, bf16).
+- **Not yet measured:**
+  - per-position and per-document sources are larger tensors, so those scopes may be somewhat slower;
+  - F5 assumes cost scales linearly with batch size, which tends to underestimate at small batches.
+
+| Run | Arithmetic | Estimate |
+|---|---|---|
+| Scorer check | 15 searches × 45.2 s, plus loading and building the batches | about 13 min |
+| F3 on one decomposition, default budget | 7 runs (3 single scopes, combined, 3 staged) × 5 batches × 8 starts × 45.2 s = 12,656 s; carry-over adds about 1,120 forward passes (about 30 s) | **about 3.5 h** |
+| F5, N = 2,000, 3 scopes | per step: 3 masked forward+backward passes at 24 × 512 (about 0.013 s each) + target, causal importance and CI-masked forward passes (about 0.013 s), so about 0.05 s × 2,001 steps × 3 scopes ≈ 5 min, up to about 11 min if small batches are less efficient; plus about 9 min to tokenise the training split the first time | about 15–20 min |
+
+F3 takes over an hour, so these options would cut it. Defaults unchanged.
+
+| Cut | Searches per batch | Estimate |
+|---|---|---|
+| One staged fraction (0.5) | 5 runs × 8 = 40 | 2.5 h |
+| K = 2 at the fine scopes (per-position, per-document, staged), K = 8 at batch-wide and combined | 2 × 8 + 5 × 2 = 26 | 1.6 h |
+| 3 batches instead of 5 | 56 × 3 batches | 2.1 h |
+| One staged fraction and K = 2 at the fine scopes | 22 | 1.4 h |
+| All three | 22 × 3 batches | about 50 min |
+
+### Decisions the prompt left open
+
+- **Starts:** start k uses `torch.manual_seed(k)`, k = 0 … K−1, the same for every batch and scope. So starts 0–2 at batch-wide scope repeat the 14 Nov searches exactly.
+- **CI-masked KL:** computed as Goodfire's `kl_ci_masked` (`metrics/ce_and_kl_losses.py:115-118`): mask = causal importance (`lower_leaky`), with **no weight-delta term**, as the mean KL per position. The adversary's KL includes the weight delta with its own source, as in the repository's PGD. Harm = adversary KL − CI-masked KL on the same batch.
+- **Staged:** round(f × steps) per-document steps, then the remaining steps per-position, so every scope gets 640 steps in total.
+- **Combined:** both levels take steps of 0.1.
+- **Carry-over:**
+  - per start, the mean over the M unseen batches of harm on unseen / harm on the original batch;
+  - "worst start" is the start with the highest harm on each batch, averaged over batches;
+  - "mean over starts" averages over all starts and batches;
+  - the ratio is unstable when the original harm is near 0; on the toy batches it came out slightly negative.
+- **Unseen batches:** the 4 test-split batches straight after the 5 final-evaluation batches, always built from `s-eab2ace8`'s config whichever decomposition is scored. `jack/outputs/` isn't tracked by git.
+- **L0:** per matrix, the mean over the 5 evaluation batches, using the run's `ci_alive_threshold` (0 for `s-eab2ace8`). "Overall" is the sum over the 12 matrices.
+- **F5 starts:** the batch level starts at 0, as in `MultiLevelPPGDState`; the document level starts at 5a's random values. So F5's batch-wide scope starts from 0, unlike F3's random start.
+- **F5 learning rate:** `update_lr` still runs every step (guard c and the log-step logic need it), and then each level's lr is set to 0.01. This skips the 2.5% warm-up ramp.
+- **F5 harm:** computed at every step, which costs one extra CI-masked forward pass per step. It's logged every 50 steps, and the mean is over every step from 230 to N.
+- **F5 carry-over:** uses the first 24 sequences of each unseen batch, because the sources have 24 slots. The sources applied are the effective ones (sum of the active levels).
+- **rho:** |mean| / sample std of each entry's main-update gradient over steps 230–N. Entries whose gradient never varies are left out and counted separately. The run also reports the fraction of entries with 4/rho² < N − 230.
+- **Frozen decomposition:** in both scripts, causal importances are computed without a graph and every parameter has `requires_grad` set to False. F5 compares the whole `state_dict` before and after, and asserts it hasn't changed.
+- **F5 settings:**
+  - persistent PGD settings come from the T1 YAML: 2 warm-ups, Adam β1 0.5, β2 0.99, ε 1e-8, attacking all layers;
+  - the training split is loaded as `lm_decomposition.py` loads it (loader seed `config.seed` = 0);
+  - each scope restarts the loader, so all three scopes see the same batch sequence;
+  - bf16 is on by default, as in training.
+- **Scorer check:** `--check` runs batch-wide only, with seeds 0, 1 and 2, and skips carry-over.
+
+Prediction (Jack):
+
+Interpretation (Jack):
