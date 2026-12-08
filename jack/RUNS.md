@@ -171,7 +171,7 @@ ${=E} $R "cd $P && source .venv/bin/activate && python -m jack.run_status jack/o
 Use this if section 3.1's chained scoring didn't run:
 
 ```bash
-${=E} $R "cd $P && tmux new -d -s f3_<A> 'source .venv/bin/activate && python -m jack.score_scopes --checkpoint /home/nus_founder/param_decomp_out/decompositions/<RUN_ID>/model_100000.pth --ci_rmsnorm True --staged_fractions 0.5 --out_path jack/outputs/f3_<A>.csv > jack/outputs/f3_<A>.log 2>&1'"
+${=E} $R "cd $P && tmux new -d -s f3_<A> 'source .venv/bin/activate && python -m jack.score_scopes --checkpoint /root/param_decomp_out/decompositions/<RUN_ID>/model_100000.pth --ci_rmsnorm True --staged_fractions 0.5 --out_path jack/outputs/f3_<A>.csv > jack/outputs/f3_<A>.log 2>&1'"
 ```
 
 ### 4.3 Copy results back
@@ -180,7 +180,7 @@ Do this right away; the disk is lost when the instance is destroyed.
 
 ```bash
 rsync -az -e "$E" $R:$P/jack/outputs/ jack/outputs/
-rsync -az -e "$E" $R:/home/nus_founder/param_decomp_out/decompositions/ ~/param_decomp_out/decompositions/
+rsync -az -e "$E" $R:/root/param_decomp_out/decompositions/ ~/param_decomp_out/decompositions/
 ```
 
 Each run directory is about 0.5 GB: 5 model checkpoints, 5 `ppgd_levels` files and `metrics.jsonl`. When a machine has nothing queued, stop or destroy it.
