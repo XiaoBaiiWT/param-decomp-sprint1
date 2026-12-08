@@ -755,3 +755,132 @@ F3 takes over an hour, so these options would cut it. Defaults unchanged.
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-08: getting the training runs ready (task 5b, step 6)
+
+- **Task:** add a straightness log and noise floors to the logs, close guard c's gap, add T2c and two F5 arms, write the smoke and full-run configs and a run guide. Nothing was run on a GPU.
+- **Commit:** `cff7c5dbd` (training-run preparation), on `sprint1`, not pushed. The notebook and project status are committed separately after this entry.
+- **Files changed:**
+  - `jack/run_multilevel_ppgd.py`, `jack/check_multilevel_ppgd.py`, `jack/pooling_test.py`, `jack/check_scoring.py`, `jack/score_scopes.py` (peak-memory print only), `jack/verify_multilevel_cpu_run.py`.
+- **Files new:**
+  - Configs: `jack/configs/ss2L_multilevel_T2c.yaml`, `jack/configs/ss2L_full_{T1_seed0,T1_seed1,T2a,T2b,T2c}.yaml`, `jack/configs/ss2L_smoke_{same five}.yaml`.
+  - Scripts and guide: `jack/check_run_configs.py`, `jack/cache_data.py`, `jack/run_status.py`, `jack/smoke_tests.sh`, `jack/train_and_score.sh`, `jack/RUNS.md`.
+
+### Recon
+
+1. **What the T1, T2a and T2b configs set:** they're identical except `multilevel_ppgd`.
+   - **Run length and data:** `steps` 200, `batch_size` 64, `task_config.max_seq_len` 512, `seed` 0, `task_config.train_data_split` `train`, `eval_data_split` `test`.
+   - **Decomposition learning rates:** `components_optimizer.lr_schedule` cosine from 3e-4 to 0.1× with no warm-up, plus `grad_clip_norm` 0.01. `ci_fn_optimizer.lr_schedule` is the same cosine schedule.
+   - **Source learning rates:** each source level uses the persistent PGD `optimizer`, Adam with β1 0.5 and β2 0.99. `lr_schedule` has `start_val` 0.01, `warmup_pct` 0.025 and `fn_type` constant. T2b overrides the position level's lr to 0.25.
+   - **Saving, logging and evaluation:** `save_freq` 40, `train_log_freq` 100, `eval_freq` 1000, `slow_eval_freq` 10000, `eval_batch_size` 128, `n_eval_steps` 1, `slow_eval_on_first_step` true.
+   - **Everything else:** `autocast_bf16` true, `faithfulness_warmup_steps` 400, `wandb_project` null, `pretrained_model_name` set to the local path of `gf6rbga0` (2-layer SimpleStories target).
+   - **What a document is: sequences are packed.** `tokenize_and_concatenate` joins the stories with `[EOS]` and cuts the token stream into 512-token rows (`param_decomp/data.py:92-128`). The test split's 21,371 stories became 11,992 rows, and sample rows held 1–3 `[EOS]` tokens. So a "document", the unit of a per-document source, is one 512-token row holding about 2 stories, often cut mid-story.
+2. **The smoke config and the GPU-rental skill.**
+   - **`jack/configs/ss2L_per_document_smoke.yaml`:** the paper YAML with `steps` 200, `train_log_freq` 100, `wandb_project` null and the local target path. It equals T1 without `save_freq` and `multilevel_ppgd`.
+   - **`vast-gpu-runs` skill, renting:** a single GPU with reliability ≥ 99%, ≥ 16 CPU cores, disk ≥ 50 GB and Max CUDA ≥ 12.8. It covers multi-GPU machines only for the Pile run, which needs 8.
+   - **`vast-gpu-runs` skill, set-up:** clone `vpd-paper` from GitHub, rsync `jack/` (never push), `uv sync --no-cache`, rsync `~/goodfire/` (359 MB), `chown`, run scripts as modules, use tmux, and watch for hung processes after crashes. Never copy `.env`; no keys are needed because W&B is off.
+   - **Hourly rate:** the skill doesn't record one, and neither does the notebook.
+3. **Data loading and caching:**
+   - **Pipeline:** `load_dataset(split)`, then `shuffle(seed = dataset_seed or config.seed)`, then `dataset.map(tokenize, num_proc=10)`, then a DataLoader (`data.py:189-250`).
+   - **The cache:** Hugging Face stores the result of the map step in its cache, keyed by a fingerprint of the shuffled dataset and the function.
+   - **Measured on the laptop:** a second load with seed 0 skipped tokenisation (3.9 s instead of 6.4 s); seed 2 tokenised again. So the cache holds once per machine and per shuffle seed:
+     - training split: shuffle seed = `config.seed`;
+     - evaluation split: shuffle seed = `config.seed + 1`.
+   - **Consequences:** T1 at seed 1 needs its own tokenised copy. F5 (shuffle seed 0) shares the seed-0 copy. `jack/cache_data.py <config>...` builds the cache.
+4. **Peak memory at 24 sequences per step (scaled):**
+   - **Starting point:** the measured 31.3 GiB at 64 sequences includes the paper config's per-position sources, Adam state and gradient, about 3.6 GiB. The rest, about 27.7 GiB, scales to about 10.4 GiB at 24 sequences; parameters and optimiser state add about 0.4 GiB.
+   - **T1 and T2a:** sources under 1 MB, plus the zero-valued probe and its gradient on logged steps, 0.7 GiB. Total ≈ 11.5 GiB allocated, about 13.5 GiB reserved.
+   - **T2b and T2c:** the position level adds r, Adam m, Adam v and the gradient, 4 × 0.34 GiB. Total ≈ 12.8 GiB allocated, about 15 GiB reserved.
+   - **Sharing a GPU:** two or four runs fit on one 80 GB H100 by memory. They would share its compute.
+5. **Does `[doc, pos]` work without a batch level? Yes, with no code change.** `active_levels` keeps `LEVEL_ORDER` order, so the document level is projected first, to [0, 1], and the position level next, to [−r_doc, 1 − r_doc] (`_project`). The document level starts at 5a's values and the position level at 0. Checks 2c and a 100-step CPU training-loop run confirm it.
+
+### Changes
+
+- **Straightness** (persistent levels only: batch and document):
+  - **What it measures:** over windows of 100 steps (300 updates), per entry |Σ updates| / Σ |updates|.
+  - **Which entries count:** an update is the change after projection. An entry is left out if the projection changed it at any update in the window, or if it never moved.
+  - **What's logged:** `train/ppgd/<level>/straightness/<matrix>` and `/mean`, `straightness_frac_left_out`, `straightness_floor` (2.2/√n) and `straightness_n_updates`. They appear in the log row of the step that closes the window (100, 200, …).
+- **SNR floors:** `train/ppgd/grad_snr_{all_tokens,per_doc}_k` (B·T or T) and `_floor` (0.8/√k), logged beside log (c).
+- **Guard c, incomplete steps:** raises `RunGuardError` if a step ended with fewer than `n_warmup_steps` + 1 updates. It's checked at the next `update_lr`, after training ends in `run()`, and at the end of each F5 arm. Only the check scripts switch it off, with `check_complete_steps=False`.
+- **F5 arms:**
+  - per-document;
+  - batch-wide from 0;
+  - batch-wide from F3's seed-0 start;
+  - batch-wide from F3's seed-2 start;
+  - combined.
+
+  The F3-start arms draw `torch.rand` on the model's device right after `torch.manual_seed(seed)`, exactly as F3's `random_sources` does.
+- **Peak GPU memory:** printed at the end of training, F3 and F5.
+
+### Checks (CPU)
+
+`CUDA_VISIBLE_DEVICES= python -m jack.check_multilevel_ppgd` (21 s) and `python -m jack.check_scoring` (32 s). All earlier rows are unchanged (0, except 3b 2.3e-10).
+
+| Check | Expected | Result |
+|---|---|---|
+| 2c T2c vs T1 at step 0: effective source and loss | equal | difference 0 and 0 (0.950735 both) |
+| 2c T2c after 20 updates: every effective source | in [0, 1] | min 0, max − 1 = 0 |
+| 5 checkpoint round trip T2c | exact | 0 |
+| 6c a step with only 2 updates | guard c raises at the next `update_lr` | raises: "a step ended with 2 source updates; expected 2 warm-ups and 1 main update" |
+| 6c a last step with only 2 updates | raises at the end-of-training check | raises |
+| 6c′ complete steps (control) | no error | no error |
+| 7a constant update, batch level | straightness 1 | 1.000000, 0 left out |
+| 7b raw random-sign updates of fixed size (no Adam) | the prompt's floor, 2.2/√n = 0.127 | **0.0462 = 0.80/√n.** The floor does not hold for raw updates |
+| 7c Adam (β1 0.5, β2 0.99) on random-sign gradients, the same sign for a step's 3 updates | within 10% of 2.2/√n | 0.1169 = 2.03/√n, −7.9% (asserted). The earlier simulation with Gaussian gradients gave 2.19/√n |
+| 7d constant push into the upper bound, document level | fraction left out = fraction at 1; kept entries straight | 0.2675 vs 0.2675; kept straightness 1.000000 |
+| d F5: start of the seed-0 and seed-2 arms | equal to F3's batch-wide start | difference 0 and 0 |
+| d F5: all 5 arms, 5 steps | sources in [0, 1], 2 + 1 updates per step, decomposition unchanged | all passed |
+| Config check (`python -m jack.check_run_configs`) | the 5 full configs differ only in `multilevel_ppgd` and `seed`; smoke differs from full only in `steps`, `save_freq`, `train_log_freq` | passed |
+| T2c through the real training loop on CPU (100 steps, 2 × 16 tokens, data slices; 95 s) | runs; straightness logged at step 100; no guard error | 2 + 1 updates at every logged step, 5 levels files reload exactly, persistent sources in [0, 1], no NaN, doc straightness 0.294 (floor 0.127), 0 guard errors |
+
+About the floor: the 2.2/√n floor holds for updates that pass through Adam with momentum β1 = 0.5 when a step's 3 updates see the same gradient noise. That is the real training pipeline. For independent fixed-size updates, the floor is 0.80/√n.
+
+### Estimates (H100; cost at $3.30/h, which "about $15" per 4.5 h run implies, since the skill records no rate)
+
+- **Measured:** 0.414 s per step and 31.3 GiB at 64 sequences (H100 PCIe); evaluations 2.61 s and 28.7 s; 45.2 s per 640-step batch-wide search (H100 SXM).
+- **Scaled:** everything else, linear in the batch size.
+
+| Job | Peak memory | s/step | Wall time | Cost |
+|---|---|---|---|---|
+| Training T1 (each seed), T2a | about 11.5 GiB (scaled) | about 0.155 (scaled) | about 4.5 h | about $15 |
+| Training T2b, T2c | about 12.8 GiB (scaled) | about 0.165 (scaled, plus the position level's work) | about 4.8 h | about $16 |
+| F3 per decomposition, sprint budget (staged f = 0.5 only) | not measured | — | 2.5 h (scaled) | $8.3 |
+| Scorer check, plus building the batches | not measured | — | about 0.3 h | $1 |
+| F5, 5 arms × 2,001 steps | small | about 0.05 (scaled) | 8–20 min | about $1 |
+| 4 smoke tests | as training | — | about 0.2 h | $0.7 |
+| Set-up per machine, plus tokenising each seed | — | — | 10 min + 10–20 min per seed (scaled from the laptop's rate) | $1.5 |
+
+| Plan | Wall time | GPU-hours | Cost |
+|---|---|---|---|
+| One GPU per run plus one for checks, F3 and F5; without T2b and T2c | about 8.5 h | about 26 | about $86 |
+| Same, with T2b and T2c | about 11.4 h | about 41.5 | about $137 |
+| Everything on one H100, without T2b and T2c | about 25 h | 25 | about $82 |
+| Everything on one H100, with T2b and T2c | about 40 h | 40 | about $131 |
+
+### Decisions the prompt left open
+
+- **Straightness, which levels:** only the persistent levels. The position level is reset every step, so it has no 300-update history.
+- **Straightness, which entries count:** "held at a bound" means the projection changed the entry at least once in the window. Entries that never moved are also left out, and `frac_left_out` counts both. The `/mean` is the mean over matrices of each matrix's mean over kept entries; a matrix with no kept entries is skipped.
+- **Straightness, timing:** the window is counted in steps, by `update_lr` calls, and is logged at the call that closes it.
+- **Floor check:** the floor check (7c) feeds Adam the same random sign for a step's 3 updates. 7b reports the raw case.
+- **Guard c switch:** a constructor flag, `check_complete_steps` (default True). The check scripts pass False where they update once per `update_lr`.
+- **F5 naming:** the arguments are renamed from `--scopes` to `--arms`, and the jsonl records carry the arm name. The F3-start arms draw on the model's device; F3 does the same, so on a GPU both use the CUDA generator.
+- **T2c:** keeps T2b's position lr of 0.25.
+- **T1's second seed:** seed 1. The seed changes both the initialisation and the data order, because the training shuffle seed is `config.seed` when `dataset_seed` is unset.
+- **Full configs:** keep the paper's evaluation settings and `faithfulness_warmup_steps` 400. `save_freq` 20,000 gives checkpoints at 20k, 40k, 60k, 80k and 100k. W&B stays off.
+- **Smoke configs:** written for all 5 arms. The guide runs 4 (T1 seed 0, T2a, T2b, T2c), as the prompt lists.
+- **Helper scripts:** added to keep the guide's commands short and exact: `cache_data.py`, `run_status.py`, `smoke_tests.sh`, `train_and_score.sh`. `verify_multilevel_cpu_run.py` now also prints:
+  - loss and L0 per logged step;
+  - the NaN count;
+  - the range of the saved levels' effective sources;
+  - the number of guard errors and tracebacks;
+  - straightness with its floor.
+- **Guide plan:**
+  - rent the training GPUs only after G0's checks pass;
+  - run F3 and F5 together on G0;
+  - each training GPU scores its own run, chained with `&&`, so a crash skips scoring;
+  - T2b and T2c wait for Jack's reading of F3.
+
+Prediction (Jack):
+
+Interpretation (Jack):
