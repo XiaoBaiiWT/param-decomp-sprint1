@@ -28,7 +28,7 @@ from param_decomp.utils.component_utils import calc_ci_l_zero
 from param_decomp.utils.distributed_utils import get_device
 from param_decomp.utils.general_utils import bf16_autocast
 
-DEFAULT_CHECKPOINT = str(Path.home() / "goodfire/s-eab2ace8_local/model_400000.pth")
+DEFAULT_CHECKPOINT = "/home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth"
 DEFAULT_BATCHES = "jack/outputs/scoring_batches.pt"
 SWEEP_JSONL = "jack/outputs/task3_pgd_constant_step.jsonl"
 N_EVAL_BATCHES = 5
