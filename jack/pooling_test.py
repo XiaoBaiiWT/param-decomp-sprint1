@@ -34,7 +34,13 @@ from param_decomp.utils.distributed_utils import get_device
 from param_decomp.utils.general_utils import bf16_autocast
 
 T1_CONFIG = "jack/configs/ss2L_multilevel_T1.yaml"
-SCOPES = {"per_document": ["doc"], "batch_wide": ["batch"], "combined": ["batch", "doc"]}
+ARMS: dict[str, tuple[list[str], int | None]] = {
+    "per_document": (["doc"], None),
+    "batch_wide_zero_start": (["batch"], None),
+    "batch_wide_f3_seed0_start": (["batch"], 0),
+    "batch_wide_f3_seed2_start": (["batch"], 2),
+    "combined": (["batch", "doc"], None),
+}
 
 
 def ppgd_config() -> PersistentPGDReconLossConfig:
@@ -87,10 +93,46 @@ def rho_summary(
     )
 
 
-def run_scope(
+def make_state(
     model: ComponentModel,
     config: Config,
     levels: list[str],
+    batch_dims: tuple[int, int],
+    log_every: int,
+    seed: int,
+    batch_start_seed: int | None,
+) -> ml.MultiLevelPPGDState:
+    """The training adversary's state. With batch_start_seed, the batch level starts at the same
+    torch.rand draws as F3's batch-wide scope for that seed (score_scopes.random_sources)."""
+    device = next(model.parameters()).device
+    torch.manual_seed(seed)
+    state = ml.MultiLevelPPGDState(
+        levels=levels,
+        level_settings={level: dict(ml.DEFAULT_LEVEL_SETTINGS[level]) for level in levels},
+        log_freq=log_every,
+        module_to_c=model.module_to_c,
+        batch_dims=batch_dims,
+        device=device,
+        use_delta_component=config.use_delta_component,
+        cfg=ppgd_config(),
+        reconstruction_loss=recon_loss_kl,
+    )
+    if batch_start_seed is not None:
+        torch.manual_seed(batch_start_seed)
+        extra = 1 if config.use_delta_component else 0
+        with torch.no_grad():
+            for k in model.target_module_paths:
+                state.r["batch"][k].copy_(
+                    torch.rand(1, 1, model.module_to_c[k] + extra, device=device)
+                )
+    return state
+
+
+def run_scope(
+    model: ComponentModel,
+    config: Config,
+    arm: str,
+    state: ml.MultiLevelPPGDState,
     batches: Iterator[Tensor],
     unseen: list[Prepared],
     n_steps: int,
@@ -99,24 +141,12 @@ def run_scope(
     log_every: int,
     carry_every: int,
     rho_start: int,
-    seed: int,
     out: Path | None,
-) -> tuple[dict[str, Any], ml.MultiLevelPPGDState]:
+) -> dict[str, Any]:
     """The training adversary against the frozen decomposition, in the training loop's order
     (param_decomp/run_param_decomp.py:277-336) with each level's lr held at its post-warm-up value."""
-    settings = {level: dict(ml.DEFAULT_LEVEL_SETTINGS[level]) for level in levels}
-    torch.manual_seed(seed)
-    state = ml.MultiLevelPPGDState(
-        levels=levels,
-        level_settings=settings,
-        log_freq=log_every,
-        module_to_c=model.module_to_c,
-        batch_dims=batch_dims,
-        device=next(model.parameters()).device,
-        use_delta_component=config.use_delta_component,
-        cfg=ppgd_config(),
-        reconstruction_loss=recon_loss_kl,
-    )
+    levels = state.active_levels
+    lrs = {level: cfg.lr_schedule.start_val for level, cfg in state._optimizer_cfgs.items()}
     sums: dict[str, Tensor] = {}
     sq_sums: dict[str, Tensor] = {}
     harms: list[tuple[int, float]] = []
@@ -125,7 +155,7 @@ def run_scope(
     for step in range(n_steps + 1):
         state.update_lr(step, n_steps)
         for level, optimizer in state.optimizers.items():
-            optimizer.set_lr(settings[level]["lr"])
+            optimizer.set_lr(lrs[level])
         with bf16_autocast(enabled=bf16):
             p = prepare(model, config, next(batches))
             assert p.batch.shape == batch_dims
@@ -164,13 +194,15 @@ def run_scope(
             )
             if out is not None:
                 with out.open("a") as fh:
-                    fh.write(json.dumps({"levels": levels, **record}) + "\n")
+                    fh.write(json.dumps({"arm": arm, "levels": levels, **record}) + "\n")
 
     with torch.no_grad():
         effective = [v for v in state.get_effective_sources().values()]
+    state.check_last_step_complete()
     late = [h for s, h in harms if s >= rho_start]
     n_rho = n_steps + 1 - rho_start
     summary: dict[str, Any] = dict(
+        arm=arm,
         levels=levels,
         mean_harm_from_rho_start=statistics.mean(late) if late else None,
         rho={
@@ -188,7 +220,7 @@ def run_scope(
         effective_max=max(v.max().item() for v in effective),
         seconds=time.time() - start,
     )
-    return summary, state
+    return summary
 
 
 def main(
@@ -197,7 +229,7 @@ def main(
     n_steps: int = 2000,
     batch_size: int = 24,
     m_unseen: int = 4,
-    scopes: str = ",".join(SCOPES),
+    arms: str = ",".join(ARMS),
     bf16: bool = True,
     train_split: str = "train",
     batches_path: str = DEFAULT_BATCHES,
@@ -224,12 +256,17 @@ def main(
     out.write_text("")
 
     summaries = {}
-    for name in scopes.split(","):
+    for name in arms.split(","):
+        levels, batch_start_seed = ARMS[name]
+        state = make_state(
+            model, config, levels, (batch_size, seq_len), log_every, seed, batch_start_seed
+        )
         batches = train_batches(config, batch_size, train_split, device)
-        summaries[name], _ = run_scope(
+        summaries[name] = run_scope(
             model,
             config,
-            SCOPES[name],
+            name,
+            state,
             batches,
             unseen,
             n_steps,
@@ -238,7 +275,6 @@ def main(
             log_every,
             carry_every,
             rho_start,
-            seed,
             out,
         )
         print(name, json.dumps(summaries[name], indent=1))
@@ -247,6 +283,8 @@ def main(
     assert max_change == 0, f"decomposition changed by {max_change}"
     summaries["decomposition_max_abs_change"] = {"value": max_change}
     out.with_suffix(".summary.json").write_text(json.dumps(summaries, indent=1))
+    if torch.cuda.is_available():
+        print(f"peak GPU memory allocated: {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB")
     return summaries
 
 

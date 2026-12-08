@@ -348,6 +348,8 @@ def main(
     summary["l0"] = dict(per_matrix=l0, total=sum(l0.values()))
     Path(out_path).with_suffix(".summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
+    if torch.cuda.is_available():
+        print(f"peak GPU memory allocated: {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB")
     return summary
 
 

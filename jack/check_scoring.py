@@ -95,21 +95,24 @@ def main() -> None:
     # d. pooling test, 5 steps per scope
     unseen = [ss.prepare(model, config, torch.randint(0, 4019, (B, T)))]
     before = {k: v.clone() for k, v in model.state_dict().items()}
-    for name, levels_ in pt.SCOPES.items():
+    for name, (levels_, batch_start_seed) in pt.ARMS.items():
+        state = pt.make_state(model, config, levels_, (B, T), 1, 0, batch_start_seed)
+        if batch_start_seed is not None:
+            f3_start = ss.random_sources(model, p, (1, 1), batch_start_seed)
+            rows.append(
+                (
+                    f"d pooling {name}: start vs F3 batch-wide start, seed {batch_start_seed}",
+                    f"{max_diff({k: v.detach() for k, v in state.r['batch'].items()}, {k: v.detach() for k, v in f3_start.items()}):.3e}",
+                )
+            )
         toy = iter(lambda: torch.randint(0, 4019, (B, T)), None)
-        summary, state = pt.run_scope(
-            model, config, levels_, toy, unseen, STEPS, (B, T), False, 1, 1, 2, 0, None
+        summary = pt.run_scope(
+            model, config, name, state, toy, unseen, STEPS, (B, T), False, 1, 1, 2, None
         )
         rows.append(
             (
                 f"d pooling {name}: effective source range",
                 f"[{summary['effective_min']:.3e}, {summary['effective_max']:.3e}]",
-            )
-        )
-        rows.append(
-            (
-                f"d pooling {name}: rho per level (median)",
-                str({lv: round(r["median"], 3) for lv, r in summary["rho"].items()}),
             )
         )
         assert summary["effective_min"] >= 0 and summary["effective_max"] <= 1

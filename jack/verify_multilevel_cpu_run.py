@@ -1,4 +1,7 @@
+import functools
 import json
+import math
+import operator
 import re
 from pathlib import Path
 
@@ -18,6 +21,10 @@ LOG_KEYS = [
     "train/ppgd/grad_snr_all_tokens/mean",
     "train/ppgd/grad_snr_per_doc/mean",
     "train/l0/mean",
+    "train/ppgd/grad_snr_all_tokens_k",
+    "train/ppgd/grad_snr_all_tokens_floor",
+    "train/ppgd/grad_snr_per_doc_k",
+    "train/ppgd/grad_snr_per_doc_floor",
 ]
 
 
@@ -34,7 +41,8 @@ def main(config_path: str, log_path: str) -> None:
         lv: {**ml.DEFAULT_LEVEL_SETTINGS[lv], **overrides.get(lv, {})}
         for lv in multilevel["levels"]
     }
-    match = re.search(r"Run ID: (\S+)", Path(log_path).read_text())
+    log_text = Path(log_path).read_text()
+    match = re.search(r"Run ID: (\S+)", log_text)
     assert match is not None
     run_dir = PARAM_DECOMP_OUT_DIR / "decompositions" / match.group(1)
     print(f"run dir: {run_dir}")
@@ -66,6 +74,14 @@ def main(config_path: str, log_path: str) -> None:
             for lv in saved
             for k in saved[lv]["r"]
         ]
+        effective = {
+            k: functools.reduce(operator.add, [saved[lv]["r"][k] for lv in saved])
+            for k in saved[next(iter(saved))]["r"]
+        }
+        lo = min(v.min().item() for v in effective.values())
+        hi = max(v.max().item() for v in effective.values())
+        print(f"{ckpt_path.name}: saved levels' effective source range [{lo:.4f}, {hi:.4f}]")
+        assert lo >= 0 and hi <= 1
         steps = {
             lv: fresh.optimizers[lv]._step_count == saved[lv]["adam_step_count"] for lv in saved
         }
@@ -75,18 +91,35 @@ def main(config_path: str, log_path: str) -> None:
             f"{max(diffs):.1e}, step counts equal {all(steps.values())}"
         )
 
+    n_nan = 0
     for line in (run_dir / "metrics.jsonl").read_text().splitlines():
         row = json.loads(line)
+        n_nan += sum(isinstance(v, float) and math.isnan(v) for v in row.values())
         if "train/loss/total" not in row:
             continue
+        straightness = {
+            k.split("/")[2]: (
+                round(v, 4),
+                round(row[k.replace("straightness/mean", "straightness_floor")], 4),
+            )
+            for k, v in row.items()
+            if k.endswith("/straightness/mean")
+        }
         change_keys = [k for k in row if k.endswith("mean_abs_change_per_update/mean")]
         missing = [k for k in LOG_KEYS if k not in row]
         print(
             f"step {row['step']}: warm-up updates {row['train/ppgd/n_warmup_updates']}, main "
             f"{row['train/ppgd/n_main_updates']}, PPGD loss "
             f"{row['train/loss/PersistentPGDReconLoss']:.4f}, change keys "
-            f"{[k.split('/')[2] for k in change_keys]}, missing log keys {missing}"
+            f"{[k.split('/')[2] for k in change_keys]}, missing log keys {missing}, total loss "
+            f"{row['train/loss/total']:.4f}, L0 mean {row['train/l0/mean']:.2f}"
+            + (f", straightness (value, floor) {straightness}" if straightness else "")
         )
+    print(f"NaN values in metrics.jsonl: {n_nan}")
+    print(
+        f"guard errors in log: {log_text.count('RunGuardError')}, tracebacks: "
+        f"{log_text.count('Traceback')}"
+    )
 
 
 if __name__ == "__main__":

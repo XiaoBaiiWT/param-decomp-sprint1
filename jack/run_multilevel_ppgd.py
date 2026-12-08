@@ -1,5 +1,6 @@
 import functools
 import json
+import math
 import operator
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,9 @@ LEVEL_ORDER = ("batch", "doc", "pos")
 PERSISTENT_LEVELS = ("batch", "doc")
 DEFAULT_LEVEL_SETTINGS = {level: {"lr": 0.01, "beta1": 0.5, "beta2": 0.99} for level in LEVEL_ORDER}
 HIGH_SOURCE_RANGE = (0.875, 1.0)
+STRAIGHTNESS_WINDOW_STEPS = 100
+STRAIGHTNESS_NOISE = 2.2
+SNR_NOISE = 0.8
 
 
 class RunGuardError(RuntimeError):
@@ -53,6 +57,7 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
         levels: list[str],
         level_settings: dict[str, dict[str, float]],
         log_freq: int,
+        check_complete_steps: bool = True,
         **kwargs: Any,
     ) -> None:
         base_init(self, **kwargs)
@@ -102,6 +107,57 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
         self._updates_since_lr: int | None = None
         self._n_warmup_updates = 0
         self._n_main_updates = 0
+        self._check_complete_steps = check_complete_steps
+        self._window_steps = 0
+        self._window: dict[tuple[str, str], dict[str, Tensor]] = {}
+        self._reset_window()
+
+    def _reset_window(self) -> None:
+        self._window_steps = 0
+        self._window = {
+            (level, k): {
+                "sum": torch.zeros_like(r),
+                "abs": torch.zeros_like(r),
+                "held": torch.zeros_like(r, dtype=torch.bool),
+            }
+            for level in self.active_levels
+            if level in PERSISTENT_LEVELS
+            for k, r in self.r[level].items()
+        }
+
+    def check_last_step_complete(self) -> None:
+        """Guard c: every step since update_lr ends with n_warmup_steps warm-ups and 1 main update."""
+        expected = self._n_warmup_steps + 1
+        if self._updates_since_lr is not None and self._updates_since_lr != expected:
+            raise RunGuardError(
+                f"a step ended with {self._updates_since_lr} source updates; expected "
+                f"{self._n_warmup_steps} warm-ups and 1 main update"
+            )
+
+    def _straightness_log(self) -> dict[str, float]:
+        """Per entry |sum of updates| / sum of |updates| over the window, averaged over entries never
+        held at a bound (and that moved); the floor is its value for pure noise."""
+        n_updates = (self._n_warmup_steps + 1) * self._window_steps
+        log: dict[str, float] = {}
+        for level in {lv for lv, _ in self._window}:
+            values: dict[str, float] = {}
+            left_out: dict[str, float] = {}
+            for (lv, k), acc in self._window.items():
+                if lv != level:
+                    continue
+                kept = ~acc["held"] & (acc["abs"] > 0)
+                left_out[k] = 1 - kept.float().mean().item()
+                if kept.any():
+                    values[k] = (acc["sum"].abs()[kept] / acc["abs"][kept]).mean().item()
+            prefix = f"train/ppgd/{level}"
+            log.update({f"{prefix}/straightness/{k}": v for k, v in values.items()})
+            log[f"{prefix}/straightness/mean"] = (
+                sum(values.values()) / len(values) if values else math.nan
+            )
+            log.update(with_mean(f"{prefix}/straightness_frac_left_out", left_out))
+            log[f"{prefix}/straightness_floor"] = STRAIGHTNESS_NOISE / math.sqrt(n_updates)
+            log[f"{prefix}/straightness_n_updates"] = n_updates
+        return log
 
     def _new_optimizer(self, level: str) -> persistent_pgd.AdamPGDOptimizer:
         optimizer = persistent_pgd.AdamPGDOptimizer(self._optimizer_cfgs[level])
@@ -109,6 +165,12 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
         return optimizer
 
     def update_lr(self, step: int, total_steps: int) -> None:
+        if self._check_complete_steps:
+            self.check_last_step_complete()
+        if self._window_steps == STRAIGHTNESS_WINDOW_STEPS:
+            self._log.update(self._straightness_log())
+            self._reset_window()
+        self._window_steps += 1
         if "pos" in self.r:
             with torch.no_grad():
                 for r_pos in self.r["pos"].values():
@@ -182,24 +244,28 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
 
     def step(self, grads: dict[str, Tensor]) -> None:
         with torch.no_grad():
-            before = (
-                {
-                    (level, k): t.clone()
-                    for level in self.active_levels
-                    for k, t in self.r[level].items()
-                }
-                if self._is_log_step
-                else {}
-            )
+            tracked = [
+                level
+                for level in self.active_levels
+                if level in PERSISTENT_LEVELS or self._is_log_step
+            ]
+            before = {(level, k): t.clone() for level in tracked for k, t in self.r[level].items()}
             for level in self.active_levels:
                 self.optimizers[level].step(
                     self.r[level], {k: grads[f"{level}/{k}"] for k in self.r[level]}
                 )
                 # task 5b step 3: Langevin term sqrt(2 * lr_level * T) * xi for batch and doc goes here
+            unprojected = {key: self.r[key[0]][key[1]].clone() for key in self._window}
             self._project()
             for (level, k), old in before.items():
-                change = (self.r[level][k] - old).abs().mean().item()
-                self._abs_changes.setdefault((level, k), []).append(change)
+                change = self.r[level][k] - old
+                if self._is_log_step:
+                    self._abs_changes.setdefault((level, k), []).append(change.abs().mean().item())
+                if (level, k) in self._window:
+                    acc = self._window[level, k]
+                    acc["sum"] += change
+                    acc["abs"] += change.abs()
+                    acc["held"] |= self.r[level][k] != unprojected[level, k]
 
     def _project(self) -> None:
         lower_levels_sum: dict[str, Tensor] = {}
@@ -244,6 +310,10 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
                 "train/ppgd/grad_snr_per_doc", {k: snr(g, (1,)) for k, g in per_token_grads.items()}
             )
         )
+        batch_size, seq_len = next(iter(per_token_grads.values())).shape[:2]
+        for name, k in (("all_tokens", batch_size * seq_len), ("per_doc", seq_len)):
+            self._log[f"train/ppgd/grad_snr_{name}_k"] = k
+            self._log[f"train/ppgd/grad_snr_{name}_floor"] = SNR_NOISE / math.sqrt(k)
 
     def pop_log(self) -> dict[str, float]:
         for level in self.active_levels:
@@ -359,6 +429,9 @@ def run(config_path: str, min_checkpoints: int = 5) -> None:
     rpd.local_log = local_log_with_levels
     rpd.compute_losses = compute_losses_checked
     main(config_json=json.dumps(config))
+    the_state().check_last_step_complete()
+    if torch.cuda.is_available():
+        print(f"peak GPU memory allocated: {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB")
 
 
 if __name__ == "__main__":

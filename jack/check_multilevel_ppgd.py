@@ -1,3 +1,4 @@
+import math
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from param_decomp.models.components import GlobalSharedTransformerCiFn
 from param_decomp.routing import AllLayersRouter
 
 CHECKPOINT = "/home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth"
-CONFIGS = {t: f"jack/configs/ss2L_multilevel_{t}.yaml" for t in ("T1", "T2a", "T2b")}
+CONFIGS = {t: f"jack/configs/ss2L_multilevel_{t}.yaml" for t in ("T1", "T2a", "T2b", "T2c")}
 CKPT_DIR = Path("jack/outputs/check_multilevel_ppgd")
 B, T = 2, 16
 SEED = 0
@@ -71,11 +72,36 @@ class Setup:
         torch.manual_seed(SEED)
         return persistent_pgd.PersistentPGDState(cfg=ppgd_cfg, **self.kwargs)
 
-    def state(self, name: str, log_freq: int = TOTAL_STEPS) -> ml.MultiLevelPPGDState:
+    def state(
+        self,
+        name: str,
+        log_freq: int = TOTAL_STEPS,
+        check_complete_steps: bool = False,
+        settings_override: dict[str, dict[str, float]] | None = None,
+    ) -> ml.MultiLevelPPGDState:
         ppgd_cfg, levels, settings = load_settings(name)
         torch.manual_seed(SEED)
         return ml.MultiLevelPPGDState(
-            levels=levels, level_settings=settings, log_freq=log_freq, cfg=ppgd_cfg, **self.kwargs
+            levels=levels,
+            level_settings={**settings, **(settings_override or {})},
+            log_freq=log_freq,
+            check_complete_steps=check_complete_steps,
+            cfg=ppgd_cfg,
+            **self.kwargs,
+        )
+
+    def custom_state(
+        self, levels: list[str], lr: float, check_complete_steps: bool = False
+    ) -> ml.MultiLevelPPGDState:
+        ppgd_cfg, _, _ = load_settings("T1")
+        torch.manual_seed(SEED)
+        return ml.MultiLevelPPGDState(
+            levels=levels,
+            level_settings={lv: {**ml.DEFAULT_LEVEL_SETTINGS[lv], "lr": lr} for lv in levels},
+            log_freq=TOTAL_STEPS,
+            check_complete_steps=check_complete_steps,
+            cfg=ppgd_cfg,
+            **self.kwargs,
         )
 
     def loss(self, state: persistent_pgd.PersistentPGDState) -> torch.Tensor:
@@ -132,6 +158,30 @@ def main() -> None:
         (
             "2b T2a vs T1 loss, step 0",
             f"{abs(loss_t1 - loss_t2a):.3e} ({loss_t1:.6f} vs {loss_t2a:.6f})",
+        )
+    )
+
+    # 2c. T2c ([doc, pos]) at step 0 equals T1; bounds after 20 updates
+    t1, t2c = s.state("T1"), s.state("T2c")
+    rows.append(
+        (
+            "2c T2c vs T1 effective source, step 0",
+            f"{max_diff(t1.get_effective_sources(), t2c.get_effective_sources()):.3e}",
+        )
+    )
+    loss_t1, loss_t2c = s.loss(t1).item(), s.loss(t2c).item()
+    rows.append(
+        (
+            "2c T2c vs T1 loss, step 0",
+            f"{abs(loss_t1 - loss_t2c):.3e} ({loss_t1:.6f} vs {loss_t2c:.6f})",
+        )
+    )
+    s.update(t2c, N_UPDATES)
+    lo, hi = effective_bounds(t2c)
+    rows.append(
+        (
+            f"2c T2c effective source range after {N_UPDATES} updates",
+            f"min {lo:.3e}, max - 1 = {hi - 1:.3e}",
         )
     )
 
@@ -273,8 +323,120 @@ def main() -> None:
         )
     )
 
+    rows.append(
+        (
+            "6c guard c: a step with only 2 updates, caught at the next update_lr",
+            guard_error(lambda: call_sequence(s, [False, False], n_steps=2, check_complete=True)),
+        )
+    )
+    rows.append(
+        (
+            "6c guard c: a last step with only 2 updates, caught at the end of training",
+            guard_error(
+                lambda: call_sequence(
+                    s, [False, False], check_complete=True
+                ).check_last_step_complete()
+            ),
+        )
+    )
+    rows.append(
+        (
+            "6c' guard c: complete steps, end-of-training check (control)",
+            guard_error(
+                lambda: call_sequence(
+                    s, [False, False, True], n_steps=2, check_complete=True
+                ).check_last_step_complete()
+            ),
+        )
+    )
+
+    # 7. Straightness over a 100-step window (300 updates)
+    n = 3 * ml.STRAIGHTNESS_WINDOW_STEPS
+    floor = ml.STRAIGHTNESS_NOISE / math.sqrt(n)
+    log = straightness_run(s, ["batch"], 1e-4, lambda r: torch.ones_like(r), start=0.0)
+    rows.append(
+        (
+            "7a straightness, constant update (batch level)",
+            f"{log['train/ppgd/batch/straightness/mean']:.6f}, left out {log['train/ppgd/batch/straightness_frac_left_out/mean']:.3f}",
+        )
+    )
+    log = straightness_run(
+        s,
+        ["batch"],
+        1e-4,
+        lambda r: torch.randint(0, 2, r.shape).float() * 2 - 1,
+        start=0.5,
+        raw=True,
+    )
+    raw_value = log["train/ppgd/batch/straightness/mean"]
+    rows.append(
+        (
+            "7b straightness, raw random-sign updates of fixed size",
+            f"{raw_value:.4f} = {raw_value * math.sqrt(n):.2f}/sqrt(n); floor 2.2/sqrt(n) = {floor:.4f}",
+        )
+    )
+    log = straightness_run(s, ["batch"], 1e-4, None, start=0.5)
+    adam_value = log["train/ppgd/batch/straightness/mean"]
+    rows.append(
+        (
+            "7c straightness, Adam on random-sign gradients repeated for a step's 3 updates",
+            f"{adam_value:.4f} = {adam_value * math.sqrt(n):.2f}/sqrt(n); vs floor {floor:.4f}: {adam_value / floor - 1:+.1%}",
+        )
+    )
+    assert abs(adam_value / floor - 1) < 0.1
+    assert log["train/ppgd/batch/straightness_floor"] == floor
+    state = s.custom_state(["doc"], 1e-3)
+    log = straightness_run(s, ["doc"], 1e-3, lambda r: torch.ones_like(r), state=state)
+    at_bound = sum((r == 1).float().mean().item() for r in state.r["doc"].values()) / len(
+        state.r["doc"]
+    )
+    rows.append(
+        (
+            "7d constant push into the bound (doc level): fraction left out vs fraction at 1",
+            f"{log['train/ppgd/doc/straightness_frac_left_out/mean']:.4f} vs {at_bound:.4f}; kept straightness {log['train/ppgd/doc/straightness/mean']:.6f}",
+        )
+    )
+
     for check, result in rows:
         print(f"{check:<75} {result}")
+
+
+def straightness_run(
+    s: Setup,
+    levels: list[str],
+    lr: float,
+    grad_fn: Any,
+    start: float | None = None,
+    raw: bool = False,
+    state: ml.MultiLevelPPGDState | None = None,
+) -> dict[str, float]:
+    """One straightness window of synthetic updates. grad_fn=None: a random sign per entry per step,
+    repeated for the step's 3 updates. raw=True: the update is the gradient itself (no Adam)."""
+    state = state or s.custom_state(levels, lr)
+    if start is not None:
+        with torch.no_grad():
+            for lv in levels:
+                for r in state.r[lv].values():
+                    r.fill_(start)
+    if raw:
+        for lv in levels:
+            state.optimizers[lv].step = lambda r, g: [r[k].add_(lr * g[k]) for k in r]  # pyright: ignore[reportAttributeAccessIssue]
+    for step in range(ml.STRAIGHTNESS_WINDOW_STEPS + 1):
+        state.update_lr(step, TOTAL_STEPS)
+        step_grads = {
+            f"{lv}/{k}": torch.randint(0, 2, r.shape).float() * 2 - 1
+            for lv in levels
+            for k, r in state.r[lv].items()
+        }
+        if step == ml.STRAIGHTNESS_WINDOW_STEPS:
+            break
+        for _ in range(3):
+            if grad_fn is not None:
+                step_grads = {
+                    f"{lv}/{k}": grad_fn(r) for lv in levels for k, r in state.r[lv].items()
+                }
+            state.step(step_grads)
+    return dict(state._log)
 
 
 def guard_error(fn: Any) -> str:
@@ -286,14 +448,19 @@ def guard_error(fn: Any) -> str:
 
 
 def call_sequence(
-    s: Setup, retain_graphs: list[bool], update_lr_first: bool = True, n_steps: int = 1
-) -> None:
-    state = s.state("T2b")
+    s: Setup,
+    retain_graphs: list[bool],
+    update_lr_first: bool = True,
+    n_steps: int = 1,
+    check_complete: bool = False,
+) -> ml.MultiLevelPPGDState:
+    state = s.state("T2b", check_complete_steps=check_complete)
     for step in range(n_steps):
         if update_lr_first:
             state.update_lr(step, TOTAL_STEPS)
         for retain_graph in retain_graphs:
             state.step(state.get_grads(s.loss(state), retain_graph=retain_graph))
+    return state
 
 
 if __name__ == "__main__":
