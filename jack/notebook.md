@@ -884,3 +884,44 @@ About the floor: the 2.2/√n floor holds for updates that pass through Adam wit
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-08: pre-run checks on a rented H100 (task 5b, RUNS.md section 2)
+
+- **Machine:** vast.ai, 1× H100 80GB HBM3 (SXM), 192 cores, 50 GB disk. torch 2.8.0+cu128, bf16 supported.
+- **Code:**
+  - started at `cf06e9f4e` (step 6 notebook commit);
+  - `9e471d150` fixed the scorer's default checkpoint path, which pointed to `/root/...` on this machine;
+  - `533973a5f` fixed the run-output path in `train_and_score.sh` and `RUNS.md` (outputs go to `$HOME/param_decomp_out` = `/root/...`).
+- **Set-up:** 56 min. `uv sync` downloaded at about 1 MB/s. Tokenising and caching the training split, shuffle seed 0, took 3 min; the dataset download was fast.
+- **Logs:** copied to `jack/outputs/g0_checks/`. `jack/outputs/scoring_batches.pt` (4.7 MB) is now on the laptop.
+
+| Check | Expected | Result | Wall time |
+|---|---|---|---|
+| Baseline: CI-masked KL of `s-eab2ace8` (Goodfire's SimpleStories decomposition) without RMS norm | 0.390561, as Goodfire logged | 0.390956 (0.10%). Also: rounded-mask KL 0.38733 vs 0.38846; zero-mask KL 31.066 vs 31.074; unmasked KL 0.00259 vs 0.00157 (both tiny) | 3 min |
+| Scorer check: batch-wide, 14 Nov batches and seeds, 640 steps, bf16 | the 15 KLs of 14 Nov | **all 15 identical** (difference 0); 6 of 15 above 0.6, median 0.502984, the same as 14 Nov | 14.4 min, including building the scoring batches |
+| Smoke T1 seed 0, `p-274e8d0e` | see the criteria below | total loss 26.99 → 19.26; L0 mean 296.7 → 57.1 | 63 s |
+| Smoke T2a, `p-c572439b` | same | 26.99 → 21.07; L0 296.7 → 76.8 | 64 s |
+| Smoke T2b, `p-aabc5b40` | same | 26.99 → 13.45; L0 296.7 → 17.1 | 66 s |
+| Smoke T2c, `p-530e7385` | same | 26.99 → 12.46; L0 296.7 → 16.2 | 66 s |
+
+Every smoke test passed every criterion:
+- 2 warm-ups + 1 main update at every logged step;
+- no NaN and no guard error or traceback;
+- 5 levels files, each reloading with difference 0;
+- saved sources within [0, 1];
+- straightness logged at steps 100 and 200, every value above the floor of 0.127. At step 200: T1 doc 0.217; T2a batch 0.223, doc 0.249; T2b batch 0.187, doc 0.209; T2c doc 0.193.
+
+Measured, replacing the step 6 estimates:
+
+| | T1, T2a | T2b, T2c | Step 6 estimate |
+|---|---|---|---|
+| Peak GPU memory allocated | 25.16 GiB | 27.12 GiB | 11.5 / 12.8 GiB: **about 2× too low** |
+| Seconds per step, steps 100–200 (tqdm elapsed) | 0.12 | 0.13 | 0.155 / 0.165 |
+| 100,000 steps plus evaluations | about 3.5 h | about 3.8 h | 4.5 / 4.8 h |
+
+- **Memory:** two runs fit on one 80 GB H100 by memory, not four.
+- **Evaluation times:** not measured here (eval_freq 1000 > 200 steps). The step 0 slow evaluation is inside the start-up, about 22 s before step 1.
+
+Prediction (Jack):
+
+Interpretation (Jack):
