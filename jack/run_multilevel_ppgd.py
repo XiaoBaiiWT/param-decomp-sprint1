@@ -58,10 +58,14 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
         level_settings: dict[str, dict[str, float]],
         log_freq: int,
         check_complete_steps: bool = True,
+        langevin_T: float = 0.0,
+        noise_seed: int = 0,
         **kwargs: Any,
     ) -> None:
         base_init(self, **kwargs)
         cfg = kwargs["cfg"]
+        self.langevin_T = langevin_T
+        self._noise_generator = torch.Generator(device=kwargs["device"]).manual_seed(noise_seed)
         assert isinstance(cfg.scope, PerBatchPerPositionScope), (
             "YAML scope must be per_batch_per_position"
         )
@@ -251,10 +255,20 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
             ]
             before = {(level, k): t.clone() for level in tracked for k, t in self.r[level].items()}
             for level in self.active_levels:
+                pre_adam = (
+                    {k: t.clone() for k, t in self.r[level].items()}
+                    if level == "doc" and self._is_log_step
+                    else {}
+                )
                 self.optimizers[level].step(
                     self.r[level], {k: grads[f"{level}/{k}"] for k in self.r[level]}
                 )
-                # task 5b step 3: Langevin term sqrt(2 * lr_level * T) * xi for batch and doc goes here
+                if pre_adam:
+                    self._record_update_size(
+                        "adam_step", {k: self.r[level][k] - pre_adam[k] for k in pre_adam}
+                    )
+                if level == "doc" and self.langevin_T > 0:
+                    self._add_langevin_noise(self.r[level], self.optimizers[level]._lr)
             unprojected = {key: self.r[key[0]][key[1]].clone() for key in self._window}
             self._project()
             for (level, k), old in before.items():
@@ -266,6 +280,22 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
                     acc["sum"] += change
                     acc["abs"] += change.abs()
                     acc["held"] |= self.r[level][k] != unprojected[level, k]
+
+    def _add_langevin_noise(self, sources: dict[str, Tensor], lr: float) -> None:
+        """Task 5b step 8 (T5): r += sqrt(2 * lr * T) * xi, xi ~ N(0, 1) per entry, before projection."""
+        scale = math.sqrt(2 * lr * self.langevin_T)
+        noise = {
+            k: scale * torch.randn(r.shape, device=r.device, generator=self._noise_generator)
+            for k, r in sources.items()
+        }
+        for k, r in sources.items():
+            r.add_(noise[k])
+        if self._is_log_step:
+            self._record_update_size("noise", noise)
+
+    def _record_update_size(self, name: str, per_matrix: dict[str, Tensor]) -> None:
+        for k, v in per_matrix.items():
+            self._abs_changes.setdefault((f"doc_{name}", k), []).append(v.abs().mean().item())
 
     def _project(self) -> None:
         lower_levels_sum: dict[str, Tensor] = {}
@@ -316,6 +346,24 @@ class MultiLevelPPGDState(persistent_pgd.PersistentPGDState):
             self._log[f"train/ppgd/grad_snr_{name}_floor"] = SNR_NOISE / math.sqrt(k)
 
     def pop_log(self) -> dict[str, float]:
+        for name in ("adam_step", "noise"):
+            sizes = {
+                k: sum(c) / len(c)
+                for (lv, k), c in self._abs_changes.items()
+                if lv == f"doc_{name}"
+            }
+            if sizes:
+                self._log.update(with_mean(f"train/ppgd/doc/mean_abs_{name}_per_update", sizes))
+        if "doc" in self.r:
+            self._log.update(
+                with_mean(
+                    "train/ppgd/doc/frac_at_0_or_1",
+                    {
+                        k: ((r == 0) | (r == 1)).float().mean().item()
+                        for k, r in self.r["doc"].items()
+                    },
+                )
+            )
         for level in self.active_levels:
             self._log.update(
                 with_mean(
@@ -392,6 +440,8 @@ def run(config_path: str, min_checkpoints: int = 5) -> None:
             levels=levels,
             level_settings=level_settings,
             log_freq=config["train_log_freq"],
+            langevin_T=multilevel.get("langevin_T", 0.0),
+            noise_seed=config["seed"],
             **kwargs,
         )
         states.append(state)

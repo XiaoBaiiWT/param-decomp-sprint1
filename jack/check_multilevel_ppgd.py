@@ -397,6 +397,46 @@ def main() -> None:
         )
     )
 
+    # 8. Langevin noise (T5)
+    t1, t5 = s.state("T1"), s.state("T1")
+    t5.langevin_T = 0.0
+    s.update(t1, N_UPDATES)
+    s.update(t5, N_UPDATES)
+    rows.append(
+        (
+            f"8a langevin_T = 0 vs T1, sources after {N_UPDATES} updates",
+            f"{max_diff(t1.r['doc'], t5.r['doc']):.3e}",
+        )
+    )
+    assert max_diff(t1.r["doc"], t5.r["doc"]) == 0
+    for lr in (0.01, 0.05):
+        for temp in (0.015, 0.15):
+            state = s.state("T1")
+            state.langevin_T = temp
+            target = {k: torch.zeros(10_000) for k in ("x",)}
+            state._add_langevin_noise(target, lr)
+            std, expected = target["x"].std().item(), math.sqrt(2 * lr * temp)
+            rows.append(
+                (
+                    f"8b noise std over 10,000 draws, lr {lr}, T {temp}",
+                    f"{std:.5f} vs sqrt(2 lr T) {expected:.5f}: {std / expected - 1:+.2%}",
+                )
+            )
+            assert abs(std / expected - 1) < 0.02
+    t5 = s.state("T1")
+    t5.langevin_T = 0.15
+    for i in range(N_UPDATES):
+        t5.update_lr(TOTAL_STEPS // 2 + i, TOTAL_STEPS)
+        t5.step(t5.get_grads(s.loss(t5), retain_graph=False))
+    lo, hi = effective_bounds(t5)
+    rows.append(
+        (
+            f"8c langevin_T = 0.15: source range after {N_UPDATES} updates (lr 0.01)",
+            f"min {lo:.3e}, max - 1 = {hi - 1:.3e}",
+        )
+    )
+    assert lo >= 0 and hi <= 1
+
     for check, result in rows:
         print(f"{check:<75} {result}")
 
