@@ -31,6 +31,7 @@ class SACPPGDState(ml.MultiLevelPPGDState):
         self,
         kappa: float,
         alpha0: float = 1.0,
+        alpha_lr: float = 0.1,
         tau: float = 0.5,
         ema_decay: float = 0.99,
         prior_every: int = 100,
@@ -46,6 +47,7 @@ class SACPPGDState(ml.MultiLevelPPGDState):
         self.kappa, self.tau, self.ema_decay, self.prior_every = kappa, tau, ema_decay, prior_every
         self.top_frac, self.pi_values = top_frac, (pi_top, pi_rest, pi_delta)
         self.log_alpha = math.log(alpha0)
+        self.alpha_lr = alpha_lr
         device = kwargs["device"]
         seed = kwargs.get("noise_seed", 0)
         self._sample_generator = torch.Generator(device=device).manual_seed(seed + 1)
@@ -173,7 +175,7 @@ class SACPPGDState(ml.MultiLevelPPGDState):
             return
         ratio = self._kl_bar_main / self.kappa
         self.history.append((self._step, self.log_alpha, self._kl_bar_main))
-        self.log_alpha += 0.1 * max(-1.0, min(1.0, ratio - 1))
+        self.log_alpha += self.alpha_lr * max(-1.0, min(1.0, ratio - 1))
         with torch.no_grad():
             if self._h_n == H_STD_WINDOW_STEPS:
                 self._h_sum, self._h_sq, self._h_n = {}, {}, 0
