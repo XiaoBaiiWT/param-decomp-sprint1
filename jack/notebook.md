@@ -968,3 +968,71 @@ Every logged step is in the logs. Step 20 is shown because step 0 can't separate
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-09: task 5b step 7, launch on a 4× H200 machine (Taipei 13:39)
+
+- **Machine:** Jack's new vast.ai rental, 4× H200 NVL (141 GB each), 384 cores, 1.5 TB RAM, 50 GB disk, CUDA 13.0 driver, torch 2.8.0+cu128.
+  - Downloads run at about 90 MB/s: set-up took 2.6 min, and caching each seed's data took under 2 min.
+  - Copy-back is fast too: 7 MB in 7 s.
+  - Code is at `44eb37079` (job markers and T2b/T2c rule), with `scoring_batches.pt` from the laptop.
+- **Mapping:** the prompt's two-machine plan, with this machine as both machines, so no job waits on another:
+
+| GPU | Job | Started | Expected finish (Taipei) |
+|---|---|---|---|
+| 0 | T1 seed 0 (baseline run, `p-ecb4b4a3`), then F3 on its final checkpoint | 13:39 | training about 16:35; scoring about 19:05 |
+| 1 | T1 seed 1 (`p-50605c9a`), then F3 | 13:39 | same |
+| 2 | T2a (combined-sources run, `p-b59e1b8e`), then F3 | 13:39 | training about 16:45; scoring about 19:15 |
+| 3 | baseline check, then F3 on Goodfire's SimpleStories decomposition, then F5, then the T2b/T2c rule | 13:39 | F3 about 16:15, F5 about 17:00 |
+
+- **Speeds:** training 10.1–10.5 steps/s (0.10 s/step, faster than the H100's 0.12–0.13). F3 per-position searches take 43 s each, as on the H100.
+- **The first 1,800–1,900 steps of each training run:**
+  - no guard error, traceback or NaN in `metrics.jsonl`;
+  - 2 warm-ups + 1 main update every logged step;
+  - every logged SNR is above its floor, and every straightness value above 0.127:
+
+| Run | Step | Total loss | Persistent PGD loss | L0 mean | SNR, all tokens (floor 0.0072) | SNR, per document (floor 0.0354) | Straightness |
+|---|---|---|---|---|---|---|---|
+| T1 seed 0 | 1,900 | 3.67 | 4.02 | 19.7 | 0.063 | 0.171 | doc 0.549 |
+| T1 seed 1 | 1,900 | 3.73 | 4.04 | 19.6 | 0.057 | 0.168 | doc 0.484 |
+| T2a | 1,800 | 3.51 | 3.85 | 33.2 | 0.057 | 0.146 | doc 0.456, batch 0.196 |
+
+- **GPU memory in use at step about 1,800:** 10.8 GB per training run (nvidia-smi), and 47.5 GB for F3. Peak memory is printed at the end of each run.
+- **Baseline on the H200:** CI-masked KL 0.390956, identical to the H100.
+
+### Every job's outputs
+
+- `jack/run_job.sh <name> <command>` writes `jack/outputs/results/<name>.DONE` or `.FAILED`.
+- It then copies the logs, CSV, JSON and JSONL files, and each run's `metrics.jsonl` and `final_config.yaml`, into `jack/outputs/results/` on the machine.
+
+### The T2b/T2c rule (`jack/t2_rule.py`, chained in `jack/f3_f5_then_rule.sh`)
+
+- **When it runs:** after F5.
+- **What it checks:** median of the worst harm per batch, staged (f = 0.5) ≥ 1.2 × per-document, and staged higher on at least 4 of the 5 batches.
+- **What it writes:** the numbers and decision to `jack/outputs/results/t2_rule.json`.
+- **Why it won't launch T2b and T2c:** the chain was started with `position_level_raises_loss False`, because step 0 can't show it (the 9 Dec 13:26 entry).
+- **CPU check `jack/check_t2_rule.py`:** 5 made-up summaries, all decided as expected:
+  - +30% on 5 of 5 batches: launches;
+  - exactly +20% on 4 of 5: launches;
+  - +30% but only 3 of 5 higher: doesn't launch;
+  - 5 of 5 higher but only +10%: doesn't launch;
+  - F3 passes but the position flag is False: doesn't launch.
+- **To launch by hand** if Jack decides the position level does raise the loss: `CUDA_VISIBLE_DEVICES=3 bash jack/train_and_score.sh T2b` and the same for T2c, each in its own tmux session.
+
+### Commands (laptop)
+
+```bash
+E="ssh -i $HOME/.ssh/vastai_ed25519 -p 40973 -o BatchMode=yes -o LogLevel=ERROR"; R=root@107.208.248.229; P=/home/nus_founder/Projects/param-decomp
+${=E} $R "cd $P && source .venv/bin/activate && ls jack/outputs/results/*.DONE jack/outputs/results/*.FAILED; for a in T1_seed0 T1_seed1 T2a; do python -m jack.run_status jack/outputs/full_\$a.log; done"
+rsync -az -e "$E" $R:$P/jack/outputs/results/ jack/outputs/h200_run/results/            # small outputs
+rsync -az -e "$E" $R:/root/param_decomp_out/decompositions/ ~/param_decomp_out/decompositions/   # checkpoints (fast on this machine)
+```
+
+### Decisions this prompt did not specify
+
+- **One machine, both plans:** the prompt's G0 and second machine became GPU 3 and GPUs 0–2 of one machine.
+- **Baseline check rerun first on GPU 3:** a new GPU type (3 min).
+- **Checkpoints:** copy-back is fast here, so they could come home after the runs; that's Jack's call, because the prompt said to leave them on the machine.
+
+Prediction (Jack):
+
+Interpretation (Jack):
