@@ -139,4 +139,4 @@ multilevel_ppgd:
     doc:
       lr: 0.05
   sac:
-    kappa: 0.05
+    kappa: 0.1

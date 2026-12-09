@@ -1036,3 +1036,163 @@ rsync -az -e "$E" $R:/root/param_decomp_out/decompositions/ ~/param_decomp_out/d
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-09: task 5b step 8 and task 5c, T5 (Langevin noise) and T5b (SAC adversary) (Taipei 19:16–20:05)
+
+### Recon
+
+1. **Machine (4× H200, 20:02):**
+   - GPUs 1 and 2 were idle at the start.
+   - **GPU 3:** T2b, training step 74,301 at 8.3 steps/s. Training ends about 20:55, scoring about 23:25.
+   - **GPU 0:** T2c, training step 44,777 at 9.4 steps/s. Training ends about 21:40, scoring about 00:10.
+   - Facts in the prompt that were out of date, none of which changes the task: G0 was already gone; T1 and T2a had finished scoring.
+2. **`MultiLevelPPGDState.step`:**
+   - r_doc's Adam update is `self.optimizers[level].step(...)` inside the level loop; projection is `self._project()` after the loop (`jack/run_multilevel_ppgd.py`).
+   - The current scheduled learning rate is `self.optimizers["doc"]._lr`, set by `update_lr` through `set_lr(get_scheduled_value(...))`.
+   - Noise goes right after the doc level's Adam step, before `_project`.
+3. **`pooling_test.py`:** it keeps per-entry sums and sums of squares of the main-update gradients, but only returns rho's median, 90th percentile and fraction. F4 therefore keeps its own per-entry sums, scaled by B so they are per-slot gradients dL_b/dr_b.
+4. **SAC hooks:**
+   - **Where 5a's sources come from:** `base_init` draws `torch.rand`, and `MultiLevelPPGDState.__init__` cuts the result to `[:, :1]`.
+   - **Forward pass and main update:** the training loop's forward pass calls `compute_recon_loss` → `get_effective_sources()`. The main update calls `get_grads(losses[cfg], retain_graph=True)` on that same loss, so it reuses the forward pass's sample.
+   - **Causal importance:** each step's causal importance `ci.lower_leaky` reaches `state.warmup(...)`, which runs before every other call (`param_decomp/run_param_decomp.py:299-305`).
+5. **Configs and launcher:**
+   - T1 configs: `jack/configs/ss2L_smoke_T1_seed0.yaml` (200 steps) and `ss2L_full_T1_seed0.yaml`.
+   - Launcher: `bash jack/train_and_score.sh <arm> [module]`. This step added the module argument, needed for SAC.
+
+### Files and commits (sprint1, not pushed)
+
+| Commit | What |
+|---|---|
+| `4832abea2` | Langevin option, logs (mean \|noise\|, mean \|Adam step\|, fraction at 0 or 1), CPU checks 8a–8c, `jack/temperature_sweep.py` (F4) |
+| `b170436e2` | `jack/run_sac_ppgd.py` (SAC state, its own guard `type(s) is SACPPGDState`), `jack/check_sac_ppgd.py`, `jack/sac_kappa_sweep.py` (F6), T5 and T5b configs, config check |
+| `5eef6771f` | `jack/sac_smoke_gate.py`, `jack/t5b_chain.sh`, T1 400-step reference config `ss2L_smoke400_T1_seed0.yaml`, `train_and_score.sh` module argument |
+| `a37da95d1` | `jack/t5_smoke_check.py`, `jack/t5_chain.sh` |
+| `10d576b05` | F4 also reports harm over steps 230 to the end |
+
+### CPU checks (2 sequences × 16 tokens, fp32, Goodfire's SimpleStories decomposition)
+
+| Check | Result |
+|---|---|
+| 8a: langevin_T = 0 vs T1, sources after 20 updates | max difference 0 |
+| 8b: noise std over 10,000 draws vs sqrt(2 lr T), lr ∈ {0.01, 0.05}, T ∈ {0.015, 0.15} | +0.19% in all four |
+| 8c: langevin_T = 0.15, 20 updates | sources in [0, 1] (min 0, max 1) |
+| SAC a: analytic KL gradient q(1−q)(h − logit π) vs autograd | 1.1e-11 |
+| SAC b: α = 0, mean loss over 16 samples before and after 20 warm-ups | 1.048 → 1.883 (rises) |
+| SAC c: KLbar after 20 warm-ups, α = 100 N vs α = 0 | 9.5e-9 vs 9.7e-3 |
+| SAC d: L = 0 for 10 steps | h unchanged (difference 0); log α 0 → −1.000 |
+| SAC e: κ = 1e-4 for 10 steps | log α 0 → +1.000 |
+| SAC f: prior recompute | switched entries reset to logit(new π) with Adam state 0, others unchanged (error 0; 14 switched) |
+| SAC g: global RNG state after building the state, SAC vs T1 | equal |
+| SAC h: checkpoint round trip (h, Adam state, log α) | difference 0 |
+| Config check | T5 differs from T1 seed 0 only in `langevin_T`; T5b only in `level_settings` and `sac` (both full and smoke) |
+
+All step 2–6 checks still pass.
+
+### F4: Langevin temperature sweep
+
+Against Goodfire's SimpleStories decomposition, frozen; per-document arm; 24 sequences; lr 0.01; 2,000 steps; T = 0 from step 1,500 in every arm. "Harm" is the adversary's KL minus the CI-masked KL on the same batch. Rho is the per-entry |mean|/std of the main-update gradient over steps 230–1,500.
+
+| T | Forward-pass harm, 230–1,500 | Predicted drop (null) | Measured drop | Quench harm, 1,950–2,000 | Carry-over: unseen harm (ratio) | On a bound, 1,000–1,500: measured / predicted | rho median / p90 |
+|---|---|---|---|---|---|---|---|
+| 0 | 0.335 | – | – | 0.965 | 0.802 (0.84) | 0.607 / 0.512 | 0.454 / 1.064 |
+| 0.005 | 0.612 | 0.036 | −0.277 | 1.732 | 1.758 (1.02) | 0.383 / 0.354 | 0.413 / 1.016 |
+| 0.015 | 0.688 | 0.112 | −0.353 | **2.518** | 2.125 (0.85) | 0.274 / 0.254 | 0.352 / 0.946 |
+| 0.05 | 0.142 | 0.337 | 0.193 | 2.153 | 2.280 (1.05) | 0.181 / 0.166 | 0.296 / 0.876 |
+| 0.15 | −0.077 | 0.782 | 0.412 | 0.270 | 0.139 (0.51) | 0.120 / 0.109 | 0.157 / 0.399 |
+
+- **T = 0 arm vs F5's per-document arm:** mean harm over steps 230–2,000 is 0.4923, against F5's 0.4923. A rerun of the T = 0 arm alone on GPU 2 (20:02) reproduced every number, so the batch stream and source start match F5.
+- **Chosen T = 0.015:** the arms with quench harm ≥ 1.2 × T = 0's (1.158) are 0.005, 0.015 and 0.05. The best is 2.518 (T = 0.015); only T = 0.015 is within 10% of it, so 0.015 is the smallest such T. It's written into `ss2L_{full,smoke}_T5.yaml`; it was also the placeholder.
+- **Implementation choices for the null prediction:**
+  - sigma_c is the std of the per-slot gradient dL_b/dr_bc, which is B × the batch-mean gradient;
+  - the predicted on-bound fraction uses the same interpolation rule as the harm table, including scaling below rho 0.1;
+  - entries with zero gradient variance count as 0.
+- Peak GPU memory: 7.5 GiB.
+
+### F6: SAC κ sweep
+
+Against Goodfire's SimpleStories decomposition, frozen; the same batch stream; lr 0.05; 2,000 steps. The prior is fixed from the mean causal importance on the 4 unseen batches: per matrix, the top quarter gets 0.8, the rest 0.05 and the weight-delta entry 0.5.
+
+| κ | Mean forward-pass harm, 230–2,000 | Harm at the most likely sources (r = 1 where q > 0.5), last batch | KLbar / κ, last 50 steps | Change in log α, last 500 steps | π = 0.05 entries with q > 0.5 (of 127,872) | π = 0.8 entries with q < 0.5 (of 42,624) |
+|---|---|---|---|---|---|---|
+| 0.02 | 0.118 | 0.191 | 1.000 | −0.001 | 0 | 11 |
+| 0.05 | 0.183 | 0.216 | 1.000 | +0.001 | 479 | 374 |
+| 0.1 | 0.231 | **0.251** | 0.999 | +0.022 | 1,690 | 2,208 |
+
+- **Chosen κ = 0.1:** all three settled (log α moved < 0.1), and 0.1 has the highest harm at the most likely sources. It's written into `ss2L_{full,smoke}_T5b.yaml`.
+- F6 started at 19:28 and took 7 min; peak memory 6.5 GiB.
+
+### T5b smoke test (gate): FAILED, so T5b was not launched
+
+400 steps, κ = 0.1, GPU 2, 19:37. Run directory `p-10b21685` (T5b smoke); the reference is `p-6a7b5490` (T1 seed 0 config with the same 400-step settings, run first on GPU 2).
+
+| Condition | Value | Pass |
+|---|---|---|
+| log α range over steps 350–400 < 0.1 | 0.398 (3.21–3.61) | no |
+| mean KLbar / κ over steps 350–400 in 0.8–1.25 | 0.916 | yes |
+| total loss at step 400 < step 0's | 4.38 < 27.61 | yes |
+| L0 at step 400 within 2× of the T1 reference | 15.4 vs 59.4 (factor 3.9) | **no** |
+| NaN | 0 | yes |
+| Guard errors / tracebacks | 0 / 0 | yes |
+
+- **Every 50 steps** (log α / KLbar/κ / L0 / mean q of the top quarter / mean q of the rest):
+  - step 0: −0.10 / 0.00 / 296.7 / 0.80 / 0.050
+  - step 100: 3.38 / 2.72 / 26.6 / 0.68 / 0.173
+  - step 200: 2.95 / 1.39 / 20.6 / 0.75 / 0.114
+  - step 300: 3.08 / 1.29 / 17.4 / 0.76 / 0.107
+  - step 400: 3.21 / 0.93 / 15.4 / 0.78 / 0.088
+- **Prior recomputes:** at steps 100, 200, 300 and 400 they switched 778, 210, 170 and 488 entries, each resetting those entries' h.
+- **T1 reference L0:** 71.2, 60.6, 58.2 and 59.4 at steps 100–400.
+- **Why not rerun:** the run is deterministic for a given config, and changing settings would be choosing what to try next, so I didn't rerun. T5b will not launch tonight; GPU 2 is idle from 20:05.
+
+### T5: launched
+
+- **T5 smoke test** (200 steps, `p-828af084`, GPU 1, 19:35): passed.
+  - Logged mean |noise| per update at steps 20–200: 0.01380–0.01383, against sqrt(2·0.01·0.015)·sqrt(2/π) = 0.01382; largest error 0.14%.
+  - 5 levels files, sources in [0, 1], no NaN, no traceback.
+- **T5 full run** (`p-c9576a4e`, GPU 1), started about 19:35:
+  - **Step 15,900, 20:02:** 10.4 steps/s, no NaN, no guard error or traceback. Total loss 1.08, L0 39.4.
+  - **Noise logs:** mean |noise| per update is 0.0028 at step 100 and 0.0062 at step 500, during the source lr ramp over the first 2,500 steps. At step 3,000 it is 0.0138, as expected.
+  - **Other logs at step 3,000:** mean |Adam step| 0.0072, fraction at 0 or 1 0.265, straightness 0.066.
+
+| GPU | Job | Started | Expected end (Taipei) |
+|---|---|---|---|
+| 0 | T2c training, then scoring (not touched) | 18:38 | training about 21:40, scoring about 00:10 |
+| 1 | T5 training, then F3 scoring (`--ci_rmsnorm True`, f = 0.5) | 19:35 | training about 22:20, scoring about 00:50 |
+| 2 | idle (T5b not launched) | – | – |
+| 3 | T2b training, then scoring (not touched) | 17:37 | training about 20:55, scoring about 23:25 |
+
+### Commands (laptop)
+
+```bash
+E="ssh -i $HOME/.ssh/vastai_ed25519 -p 40973 -o BatchMode=yes -o LogLevel=ERROR"; R=root@107.208.248.229; P=/home/nus_founder/Projects/param-decomp
+${=E} $R "cd $P && ls jack/outputs/results/*.DONE jack/outputs/results/*.FAILED; source .venv/bin/activate; for a in T2b T2c T5; do python -m jack.run_status jack/outputs/full_\$a.log; done"
+rsync -az -e "$E" --exclude scoring_batches.pt $R:$P/jack/outputs/ jack/outputs/h200_run/
+rsync -az -e "$E" --include '*/' --include metrics.jsonl --include final_config.yaml --exclude '*' $R:/root/param_decomp_out/decompositions/ jack/outputs/h200_run/runs/
+```
+
+### Decisions this prompt did not specify
+
+- **Guard a:** made strict (`type(s) is cls`), so a SAC state fails the T1 guard and the reverse.
+- **Seeds:**
+  - the Langevin generator is seeded with the run seed;
+  - SAC's sample generator with seed + 1, and its logging generator (for the Hamming distance) with seed + 2.
+- **SAC prior timing:**
+  - h = logit(π) is set at step 0's first warm-up, once causal importance exists. h's initial values come from the same `torch.rand` call as T1's, then are overwritten, so the global RNG matches T1 (check g).
+  - The EMA starts at step 0's mean causal importance.
+  - The prior is recomputed at steps 100, 200, … during that step's warm-up call.
+- **SAC alpha:** updated after the main update, using KLbar measured at the main pass, before that update.
+- **SAC logs:**
+  - h's standard deviation uses a 100-step window that restarts every 100 steps;
+  - the price uses the last 20 main passes;
+  - the Hamming distance uses two Bernoulli(q) draws per slot.
+- **SAC prior per entry:** the prior is per subcomponent and shared by all slots, so "entries switched" counts subcomponents.
+- **F6:**
+  - "the decomposition's mean causal importance" is taken as the mean over the 4 fixed unseen batches;
+  - "harm at the most likely sources at the end" is measured on the last training batch.
+- **Gate:** "log α moves less than 0.1" is read as max − min over the logged steps 350–400 (logged every 10 steps).
+- **T5 smoke check:** mean |noise| within 5% of sqrt(2 lr T)·sqrt(2/π), at logged steps after the lr ramp.
+- **Small cleanup:** I deleted my own 60-step F4 test files (`jack/outputs/f4_test*`) on the machine at 19:23. They were made minutes earlier and are not run outputs.
+
+Prediction (Jack):
+
+Interpretation (Jack):
