@@ -406,11 +406,11 @@ def checkpoint_path(model_path: Path) -> Path:
     )
 
 
-def check_loop_states(ppgd_states: dict[Any, Any]) -> None:
-    if not ppgd_states or not all(isinstance(s, MultiLevelPPGDState) for s in ppgd_states.values()):
+def check_loop_states(ppgd_states: dict[Any, Any], cls: type = MultiLevelPPGDState) -> None:
+    if not ppgd_states or not all(type(s) is cls for s in ppgd_states.values()):
         raise RunGuardError(
             "the training loop's persistent PGD states are "
-            f"{[type(s).__name__ for s in ppgd_states.values()]}, not MultiLevelPPGDState"
+            f"{[type(s).__name__ for s in ppgd_states.values()]}, not {cls.__name__}"
         )
 
 
@@ -419,7 +419,7 @@ def check_levels_file_written(model_path: Path) -> None:
         raise RunGuardError(f"{checkpoint_path(model_path)} was not written next to {model_path}")
 
 
-def run(config_path: str, min_checkpoints: int = 5) -> None:
+def run(config_path: str, min_checkpoints: int = 5, state_cls: type = MultiLevelPPGDState) -> None:
     config = yaml.safe_load(Path(config_path).read_text())
     multilevel = config.pop("multilevel_ppgd")
     levels = multilevel["levels"]
@@ -436,12 +436,13 @@ def run(config_path: str, min_checkpoints: int = 5) -> None:
     states: list[MultiLevelPPGDState] = []
 
     def make_state(**kwargs: Any) -> MultiLevelPPGDState:
-        state = MultiLevelPPGDState(
+        state = state_cls(
             levels=levels,
             level_settings=level_settings,
             log_freq=config["train_log_freq"],
             langevin_T=multilevel.get("langevin_T", 0.0),
             noise_seed=config["seed"],
+            **multilevel.get("sac", {}),
             **kwargs,
         )
         states.append(state)
@@ -455,7 +456,7 @@ def run(config_path: str, min_checkpoints: int = 5) -> None:
     save_file, local_log, compute_losses = rpd.save_file, rpd.local_log, rpd.compute_losses
 
     def compute_losses_checked(**kwargs: Any) -> Any:
-        check_loop_states(kwargs["ppgd_states"])
+        check_loop_states(kwargs["ppgd_states"], state_cls)
         return compute_losses(**kwargs)
 
     def save_file_with_levels(data: Any, path: Path | str, **kwargs: Any) -> None:
