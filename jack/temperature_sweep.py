@@ -45,7 +45,7 @@ ON_BOUND = {
 }
 
 
-def lookup(rho: Tensor, row_values: tuple[float, ...]) -> Tensor:
+def lookup(rho: Tensor, row_values: tuple[float, ...], scale_below: bool = True) -> Tensor:
     """Piecewise linear in log rho between the rows; below 0.1 the 0.1 row times rho / 0.1; above 3
     the 3 row."""
     x = torch.tensor([math.log(r) for r in RHO_ROWS], dtype=rho.dtype, device=rho.device)
@@ -54,7 +54,7 @@ def lookup(rho: Tensor, row_values: tuple[float, ...]) -> Tensor:
     i = torch.searchsorted(x, log_rho).clamp(1, len(x) - 1)
     w = (log_rho - x[i - 1]) / (x[i] - x[i - 1])
     out = y[i - 1] + w * (y[i] - y[i - 1])
-    return torch.where(rho < RHO_ROWS[0], y[0] * rho / RHO_ROWS[0], out)
+    return torch.where(rho < RHO_ROWS[0], y[0] * rho / RHO_ROWS[0], out) if scale_below else out
 
 
 def choose_temperature(quench: dict[float, float]) -> tuple[float, str]:
@@ -208,8 +208,21 @@ def main(
             lookup(null_rho, ON_BOUND[temp]).clamp(max=1).mean().item()
         )
         print(json.dumps(arms[temp], indent=1))
+    assert null_rho is not None
+    null_on_bound = {
+        str(t): dict(
+            lower=lookup(null_rho, ON_BOUND[t]).clamp(max=1).mean().item(),
+            upper=lookup(null_rho, ON_BOUND[t], scale_below=False).clamp(max=1).mean().item(),
+        )
+        for t in TEMPS
+    }
     chosen, reason = choose_temperature({t: a["quench_harm_1950_2000"] for t, a in arms.items()})
-    summary = dict(arms={str(t): a for t, a in arms.items()}, chosen_T=chosen, reason=reason)
+    summary = dict(
+        arms={str(t): a for t, a in arms.items()},
+        predicted_on_bound_from_T0_arm=null_on_bound,
+        chosen_T=chosen,
+        reason=reason,
+    )
     out.with_suffix(".summary.json").write_text(json.dumps(summary, indent=1))
     print(json.dumps(summary, indent=1))
     if torch.cuda.is_available():

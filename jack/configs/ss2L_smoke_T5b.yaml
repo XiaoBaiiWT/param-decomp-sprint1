@@ -79,7 +79,7 @@ ci_fn_optimizer:
     warmup_pct: 0.0
     final_val_frac: 0.1
     fn_type: cosine
-steps: 400
+steps: 800
 batch_size: 24
 faithfulness_warmup_steps: 400
 faithfulness_warmup_lr: 0.001
@@ -90,7 +90,7 @@ eval_batch_size: 128
 slow_eval_freq: 10000
 n_eval_steps: 1
 slow_eval_on_first_step: true
-save_freq: 80
+save_freq: 160
 eval_metric_configs:
 - classname: CIHistograms
   n_batches_accum: 1
@@ -140,3 +140,4 @@ multilevel_ppgd:
       lr: 0.05
   sac:
     kappa: 0.1
+    prior_every: 1000
