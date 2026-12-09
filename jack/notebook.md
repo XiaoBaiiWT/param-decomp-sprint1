@@ -1251,3 +1251,60 @@ Check progress and bring results home with the commands in the step 8 entry abov
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-09: task 5c, T5b second retry (Taipei 20:41–20:53): launched
+
+- **Smoke run** (GPU 2, 20:43, 1,200 steps, `jack/configs/ss2L_smoke1200_T5b.yaml`):
+  - κ 0.1, λ_α 0.02;
+  - α starting at 33.697, the 800-step run's mean α over steps 100–300 (21 logged values);
+  - prior recomputed every 2,000 steps, so no recompute inside the run. With 1,000 a recompute would have fallen at step 1,000, inside the window.
+- **Code:** `jack/run_sac_ppgd.py` takes `alpha_lr` (λ_α, default 0.1); `jack/t5b_pick.py` applies the pick rule; the chain is `jack/t5b_retry2_chain.sh`. Commit `86c3eb3e9` (second retry). The SAC CPU checks still pass.
+
+| Window | log α peak to peak | Mean KLbar / κ |
+|---|---|---|
+| This run (λ_α 0.02), steps 1,000–1,200 | 1.25 | 0.868 |
+| Fallback run (λ_α 0.1), steps 1,400–1,600 | 1.73 | 1.068 |
+
+| Step | Total loss | L0 |
+|---|---|---|
+| 0 | 27.61 | 296.7 |
+| 400 | 2.89 | 18.6 |
+| 800 | 2.48 | 12.9 |
+| 1,200 | 2.56 | 10.4 |
+
+- **Pick: λ_α = 0.02, starting α 33.697.** Peak to peak 1.25 < 1.73, and KLbar/κ 0.868 is within 0.8–1.25. No NaN, no guard error, and the loss at step 1,200 is below step 0's.
+- **T5b full run** (`p-90b00fa6`, GPU 2):
+  - launched 20:46 through `run_job.sh` with `train_and_score.sh T5b jack.run_sac_ppgd`;
+  - settings: κ 0.1, prior recomputed every 1,000 steps, λ_α 0.02, starting α 33.697 (committed `ss2L_full_T5b.yaml`);
+  - expected: training ends about 23:40 (9.6 steps/s), scoring about 02:10 Taipei.
+- **First 3,700 steps (20:53):** no NaN, guard error or traceback; 9.6 steps/s.
+
+| Step | log α | KLbar / κ | Entries switched at the recompute | Total loss | L0 |
+|---|---|---|---|---|---|
+| 0 | 3.50 | 0.00 | – | 27.61 | 296.7 |
+| 500 | −5.39 | 0.90 | – | 2.05 | 20.6 |
+| 1,000 | 2.61 | 0.07 | 3,194 | 2.13 | 27.3 |
+| 1,500 | 1.82 | 0.96 | – | 2.00 | 42.7 |
+| 2,000 | 1.99 | 0.39 | 2,548 | 1.95 | 44.8 |
+| 2,500 | 1.87 | 0.89 | – | 1.61 | 44.3 |
+| 3,000 | 1.96 | 0.60 | 2,384 | 1.65 | 45.8 |
+| 3,500 | 1.76 | 1.11 | – | 1.43 | 50.5 |
+
+- **Why log α fell early:** the learning rate on h ramps up over the first 2,500 steps. h barely moves at first, KLbar stays low and α falls (−5.39 at step 500), then recovers. Settings were not changed after launch.
+
+| GPU | Job | Expected end (Taipei) |
+|---|---|---|
+| 0 | T2c, then scoring | about 00:10 |
+| 1 | T5, then scoring | about 00:50 |
+| 2 | T5b, then scoring | training about 23:40, scoring about 02:10 |
+| 3 | T2b, then scoring | about 23:25 |
+
+```bash
+E="ssh -i $HOME/.ssh/vastai_ed25519 -p 40973 -o BatchMode=yes -o LogLevel=ERROR"; R=root@107.208.248.229; P=/home/nus_founder/Projects/param-decomp
+${=E} $R "cd $P && ls jack/outputs/results/*.DONE jack/outputs/results/*.FAILED; source .venv/bin/activate; for a in T2b T2c T5 T5b; do python -m jack.run_status jack/outputs/full_\$a.log; done"
+rsync -az -e "$E" --exclude scoring_batches.pt $R:$P/jack/outputs/ jack/outputs/h200_run/
+```
+
+Prediction (Jack):
+
+Interpretation (Jack):

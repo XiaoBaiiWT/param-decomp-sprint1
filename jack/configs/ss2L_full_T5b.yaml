@@ -141,3 +141,5 @@ multilevel_ppgd:
   sac:
     kappa: 0.1
     prior_every: 1000
+    alpha_lr: 0.02
+    alpha0: 33.697405813446885
