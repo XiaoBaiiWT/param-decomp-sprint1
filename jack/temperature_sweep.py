@@ -137,6 +137,7 @@ def run_arm(
     summary = dict(
         T=temp,
         forward_harm_230_1500=statistics.mean(harms[rho_window[0] : quench_step]),
+        forward_harm_230_end=statistics.mean(harms[rho_window[0] :]),
         quench_harm_1950_2000=statistics.mean(harms[n_steps - 50 :]),
         carry_over_unseen_harm=unseen_harm,
         carry_over_ratio=unseen_harm / final_harm,
