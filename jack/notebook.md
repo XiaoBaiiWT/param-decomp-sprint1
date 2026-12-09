@@ -925,3 +925,46 @@ Measured, replacing the step 6 estimates:
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-09: task 5b step 7, launch: stopped, no machine (Taipei 13:26)
+
+- **What happened:**
+  - **G0:** at 13:26 Taipei, ssh to G0 (the H100 of the pre-run checks) was refused three times, and the host answered ping but the port was closed. Jack then said he had terminated that machine, so its disk is gone: the smoke-run checkpoints and the tokenised-data cache. The small outputs were already home: `jack/outputs/g0_checks/` and `jack/outputs/scoring_batches.pt`.
+  - **Second machine:** the prompt's slot was left unfilled (`<paste its ssh command here, or write: none>`).
+  - **Nothing launched:** the prompt approves no new rentals, so no run was launched and no script was written. Nothing was destroyed or deleted by me.
+
+### Recon
+
+1. **G0:** not reachable; terminated by Jack. No F3, F5 or training run had been started on it after the checks.
+2. **Second machine:** none given.
+3. **Loss terms in the smoke runs** (200 steps; logged at steps 0, 20, …, 200; from `jack/outputs/g0_checks/smoke_*.log`):
+
+| Term (coefficient) | T1 seed 0 | T2a | T2b | T2c |
+|---|---|---|---|---|
+| Persistent PGD reconstruction loss (0.5), steps 0 / 20 / 200 | 7.292 / 30.18 / 27.27 | 7.292 / 36.86 / 27.57 | 7.292 / 46.27 / 20.47 | 7.292 / 44.08 / 18.77 |
+| Stochastic reconstruction loss, subset (0.5), steps 0 / 200 | 5.409 / 3.165 | 5.409 / 3.239 | 5.409 / 3.937 | 5.409 / 3.907 |
+| Importance minimality loss (0.001), steps 0 / 200 | 20,580 / 3,909 | 20,580 / 5,239 | 20,580 / 1,225 | 20,580 / 1,077 |
+| Faithfulness loss (1e7), steps 0 / 200 | 6.4e-9 / 1.4e-8 | 6.4e-9 / 4.2e-8 | 6.4e-9 / 2.3e-9 | 6.4e-9 / 5.1e-9 |
+| Total, steps 0 / 200 | 26.99 / 19.26 | 26.99 / 21.07 | 26.99 / 13.45 | 26.99 / 12.46 |
+
+Every logged step is in the logs. Step 20 is shown because step 0 can't separate the arms (see the next point).
+
+- **Is the step-0 persistent PGD loss higher with the position level? No: it is identical in all four arms, 7.292.**
+  - **Why:** the source learning rate ramps up from 0 over the first 2.5% of steps (`lr_schedule.warmup_pct: 0.025`). At step 0 every level's lr is 0, so the 2 warm-ups change nothing, and all four arms see the same decomposition, batch and sources.
+  - **Consequence:** step 0 can't test whether the position level strengthens the attack. In the 100,000-step runs the ramp lasts 2,500 steps.
+  - **At step 20** (lr already up; the decompositions have trained for 20 steps and differ slightly): T2b 46.27 vs T2a 36.86 (+26%); T2c 44.08 vs T1 30.18 (+46%).
+- **Which terms make T2b's and T2c's total lower at step 200** (each term × its coefficient, vs T1 and T2a):
+  - **importance minimality:** 0.001 × 1,225 = 1.23 (T2b) and 1.08 (T2c), against 3.91 (T1) and 5.24 (T2a). This is the largest single difference, 2.7–4.2;
+  - **persistent PGD reconstruction:** 0.5 × 20.47 = 10.23 (T2b) and 9.39 (T2c), against 13.63 (T1) and 13.79 (T2a), so 3.4–4.4 lower;
+  - **stochastic reconstruction is slightly higher:** 1.97 and 1.95 against 1.58 and 1.62, about +0.35;
+  - **faithfulness:** negligible in every arm (≤ 0.42).
+- **Consequence for the T2b/T2c launch rule:** its extra condition ("the position level raises the step-0 persistent PGD loss for both pairs") can never pass, because step 0 is identical by construction. It would need another test, for example step 20, or a step after the 2,500-step ramp. That is Jack's call.
+
+### Waiting on Jack
+
+- **A machine to run on:** a new rental, which needs approval and an ssh command. The tokenised-data cache must be rebuilt there (about 3 min per seed on G0). `scoring_batches.pt` is on the laptop and goes up with the code.
+- **The rule for T2b and T2c:** how to test "the position level raises the persistent PGD loss" now that step 0 can't.
+
+Prediction (Jack):
+
+Interpretation (Jack):
