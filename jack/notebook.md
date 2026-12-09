@@ -1196,3 +1196,58 @@ rsync -az -e "$E" --include '*/' --include metrics.jsonl --include final_config.
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-09: task 5c, T5b retry (Taipei 20:15–20:36): not launched
+
+- **Changes:** κ stays 0.1 (F6's pick). The prior is recomputed every 1,000 steps (first at step 1,000), in both the smoke and full configs. The smoke run is 800 steps, so no recompute falls inside it.
+- **New gate** (`jack/sac_smoke_gate.py`):
+  - mean log α over steps 750–800 minus its mean over 700–750, needs |difference| < 0.1;
+  - mean KLbar/κ over 700–800 in 0.8–1.25;
+  - total loss at the last step below step 0's;
+  - no NaN, no guard error;
+  - L0 finite and above 0.
+  - It exits 2 when α is the only failure.
+- **Chain:** `jack/t5b_retry_chain.sh` on GPU 2, started 20:27 after a 2-min F4 rerun (below). Commit `915a8e4b1` (T5b retry).
+
+| Smoke run | Mean log α, early / late half of the window | Difference | Mean KLbar / κ | Total loss, step 0 → end | L0 at half / end | Prior switches | NaN / guard / traceback | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| 800 steps, prior every 1,000 (`smoke_T5b_800`) | 3.299 / 3.018 (700–750 / 750–800) | −0.281 | 0.988 | 27.61 → 3.68 | 16.3 (400) / 13.1 (800) | none | 0 / 0 / 0 | fails only α |
+| Fallback: 1,600 steps, prior every 2,000 (`smoke_T5b_1600`) | 2.721 / 2.551 (1,500–1,550 / 1,550–1,600) | −0.170 | 1.001 | 27.61 → 2.71 | 15.2 (800) / 11.7 (1,600) | none | 0 / 0 / 0 | fails only α |
+
+- **log α every 10 steps:**
+  - 800-step run, steps 700–800: 3.49, 3.42, 3.32, 3.19, 3.07, 2.97, 2.91, 2.90, 2.95, 3.09, 3.29.
+  - Fallback, steps 1,500–1,600: 3.37, 3.07, 2.72, 2.36, 2.07, 1.93, 1.99, 2.26, 2.66, 3.08, 3.40.
+- **What the trace shows:** the swing is about 0.6 peak to peak at step 800 and about 1.5 at step 1,600, with a period of about 100 steps. It is not decaying, even though no recompute happened in either run.
+- **Verdict:** the fallback also failed on α, and it was the one allowed. Per the prompt, **T5b was not launched.**
+  - Decision log: `jack/outputs/h200_run/t5b_retry_decision.log` ("gate exit 2 at 20:34").
+  - `ss2L_full_T5b.yaml` keeps prior_every 1,000; it changes only if the fallback passes.
+  - The fallback's config `jack/configs/ss2L_smoke1600_T5b.yaml` was written by the chain.
+  - GPU 2 is idle from 20:35.
+
+### F4 on-bound prediction as lower and upper bounds
+
+Rerun of the T = 0 arm on GPU 2, 20:27, reproducing the earlier numbers exactly. Below rho = 0.1:
+- **lower bound:** the rho/0.1-scaled value;
+- **upper bound:** the rho = 0.1 row.
+
+| T | Measured on a bound, 1,000–1,500 | Predicted, lower | Predicted, upper |
+|---|---|---|---|
+| 0 | 0.607 | 0.512 | 0.519 |
+| 0.005 | 0.383 | 0.354 | 0.360 |
+| 0.015 | 0.274 | 0.254 | 0.258 |
+| 0.05 | 0.181 | 0.166 | 0.169 |
+| 0.15 | 0.120 | 0.109 | 0.112 |
+
+### Still running (not touched)
+
+| GPU | Job | Expected end (Taipei) |
+|---|---|---|
+| 0 | T2c, then scoring | about 00:10 |
+| 1 | T5, then scoring | training about 22:20, scoring about 00:50 |
+| 3 | T2b, then scoring | about 23:25 |
+
+Check progress and bring results home with the commands in the step 8 entry above.
+
+Prediction (Jack):
+
+Interpretation (Jack):
