@@ -28,7 +28,7 @@ The single place to check the state of Jack's project: where things stand, what 
 | 5b step 6 Training-run preparation: straightness and SNR floors, guard c for incomplete steps, T2c, F5 start arms, full and smoke configs, run guide `jack/RUNS.md` | done on CPU (commit `cff7c5dbd`); no GPU used. Plan: one GPU per run plus one for checks, F3 and F5, about 8.5 h and $86 (about 11.4 h and $137 with T2b and T2c, at an assumed $3.30/h). Waiting on Jack: approval to rent, and the hourly rate. Details in the notebook entry of 2026-12-08 |
 | 5c T2a, T2b, T2c, T5 and T5b runs, and audits of T1 seed 0 vs seed 1 | all runs trained and scored on 2026-12-10; CPU audits of weight cancellation and eval/F3 logs done (commit `e7ec450d5`), waiting on Jack's interpretation. Details in the notebook |
 | Phase 2 diagnostics: batch-wide ruler with sparse and zero starts, F5 bench with Pool-4 arms | run on one H100 on 2026-12-10 (F5 Pool-4 bench, zero and sparse starts); results in the notebook, waiting on Jack's interpretation and next step |
-| 40k branched runs from T1 seed 0 at step 60k (per-document control, Pool-4, optional batch-wide) | built and checked on CPU (commit `1451042a5`); GPU runs waiting on Jack, about 1.75 h wall with one arm per GPU. Commands in `jack/branch_and_score.sh` and the notebook |
+| 40k branched runs from T1 seed 0 at step 60k | per-document control and Pool-4 run and scored on 2x H200; batch-wide arm not run. Tables in the notebook (2026-12-10 GPU run), outputs in `jack/outputs/phase2_branch/`. Waiting on Jack: interpretation, whether to keep the model checkpoints, destroy the machine |
 
 ## Cost of one 400,000-step run
 

@@ -1576,3 +1576,35 @@ Interpretation (Jack):
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-10 (GPU run): 40k branched runs, `B_T1` (per-document control) and `B_Pool4`
+
+- **Commit on the machine:** `04937dcb8` (branched runner; smoke configs evaluating at step 200). Machine: 2x H200. `B_T2d` not run (needs a third GPU).
+- **Commands:** `CUDA_VISIBLE_DEVICES=<0|1> bash jack/run_job.sh <arm> bash jack/branch_and_score.sh <arm>`; scoring flags `--ci_rmsnorm True --k_uniform 0 --k_sparse 4`.
+- **Runs:** `p-83334331` (per-document control), `p-f9a7c1f6` (Pool-4). Smoke gate (200 steps) passed on both: total loss 0.642 to 0.703 and 0.634 to 0.658, CI-masked KL 0.520 to 0.556 and 0.520 to 0.424, no NaN or errors.
+- **Time (UTC):** launched 11:40; training ended 12:54 and 13:01 (one log per arm); scoring done by 13:21.
+- **Outputs:** `jack/outputs/phase2_branch/` (logs, scoring CSVs and summaries, `runs/<arm>/metrics.jsonl` and `final_config.yaml`), checksums verified. Model checkpoints are only on the machine.
+- **Deviation:** the laptop-to-machine upload ran at about 13 KB/s on one connection, so inputs went up in 1 MB chunks, 16 at a time, with a sha256 check.
+
+Final scoring (harm = adversarial KL minus CI-masked KL; "worst" = median over batches of the largest harm among the 4 sparse starts; carry-over = harm on unseen batches divided by harm on the searched batch, for the worst start):
+
+| Arm | Final L0 | Final CI-masked KL | 4 sparse starts (median worst) | Zero start | Zero start, no delta | Carry-over (sparse / zero / no delta) |
+|---|---|---|---|---|---|---|
+| Per-document control | 51.9 | 0.503 | 26.47 | 23.71 | 22.80 | 0.96 / 0.92 / 0.93 |
+| Pool-4 | 49.5 | 0.488 | 33.73 | 11.86 | 11.68 | 0.96 / 1.00 / 1.00 |
+
+Median over batches of the median sparse start: 24.58 (control), 22.34 (Pool-4).
+
+Training trajectory (persistent PGD KL / CI-masked KL / L0; Pool-4 also pairwise L1 between particles, smallest to largest particle KL):
+
+| Step | Per-document control | Pool-4 |
+|---|---|---|
+| 1,000 | 0.510 / 0.519 / 86.1 | 0.423 / 0.547 / 81.3 / 3629 / 0.388-0.405 |
+| 5,000 | 0.509 / 0.545 / 77.5 | 0.427 / 0.624 / 77.1 / 3758 / 0.417-0.457 |
+| 10,000 | 0.522 / 0.515 / 70.4 | 0.448 / 0.636 / 69.5 / 3732 / 0.428-0.443 |
+| 20,000 | 0.498 / 0.518 / 61.0 | 0.438 / 0.548 / 58.8 / 3703 / 0.430-0.446 |
+| 40,000 | 0.531 / 0.503 / 51.9 | 0.475 / 0.488 / 49.5 / 3959 / 0.460-0.506 |
+
+Prediction (Jack): (not written before the run)
+
+Interpretation (Jack):
