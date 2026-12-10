@@ -1513,3 +1513,32 @@ python -m jack.f5_pool_bench --checkpoint ~/param_decomp_out/decompositions/p-ec
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-10: Phase 2 GPU diagnostics on one H100
+
+- **Commit:** `11ac3e4b0` (code synced to the machine, scripts from `1418a20be`). H100 80 GB, set-up 5.5 min. No traceback; decomposition change 0 in the F5 bench.
+- **Commands:** the three in the task prompt (F5 Pool-4 bench on T1 seed 0; zero and sparse starts on Goodfire's SimpleStories decomposition and on T1 seed 0), run in order by `run_job.sh`. Wall time about 12, 23 and 23 min.
+- **Outputs:** `jack/outputs/phase2_diag/`.
+
+**F5 bench, frozen T1 seed 0 at 100k, 2,000 steps** (harm = adversary KL minus CI-masked KL; sources at the last step):
+
+| Training adversary | Mean harm, steps 230-2,000 | Harm on unseen batches | rho median / p90 | Sources at 0 / 1 / between | Mean weight-delta source | Pushed outward on a bound | Mean L1 between particles |
+|---|---|---|---|---|---|---|---|
+| per-document | 8.81 | 8.61 | 0.95 / 2.85 | .33 / .41 / .26 | 0.44 | .71 | |
+| batch-wide, zero start | 26.46 | 26.64 | 1.55 / 3.56 | .35 / .52 / .13 | 0.50 | .85 | |
+| batch-wide, zero start, no weight delta | 25.65 | 26.44 | 1.41 / 3.35 | .35 / .52 / .13 | 0.00 | .86 | |
+| 4 particles on disjoint documents | 26.21 | 26.61 | 1.15 / 2.36 | .33 / .50 / .17 | 0.46 | .81 | 1606 |
+| 4 particles, one per step in turn | 18.59 | 22.77 mean, 25.13 max | 1.10-1.34 / 2.28-2.80 per particle | .34 / .51 / .15 | 0.58 | .84 | 1423 |
+
+**Batch-wide scoring, 640 steps, median over the 5 batches of the worst harm** (last column: the earlier F3 run, 8 uniform starts):
+
+| Decomposition | 4 sparse starts | zero start | zero start, no weight delta | F3 uniform, worst of 8 |
+|---|---|---|---|---|
+| Goodfire's SimpleStories | 9.82 | 4.85 | 6.07 | 4.57 |
+| T1 seed 0 | 21.44 | 19.39 | 18.75 | 15.43 |
+
+Median over batches of the median sparse start: 5.97 (Goodfire), 18.90 (T1 seed 0). Carry-over of the worst start: Goodfire 0.83 / 0.81 / 0.78, T1 seed 0 1.01 / 1.04 / 1.04 (sparse / zero / zero without weight delta).
+
+Prediction (Jack):
+
+Interpretation (Jack):
