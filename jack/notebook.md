@@ -1542,3 +1542,37 @@ Median over batches of the median sparse start: 5.97 (Goodfire), 18.90 (T1 seed 
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-10: 40k branched runs from T1 seed 0 at step 60k, built and checked on CPU (not run on GPU)
+
+- **Commit:** `1451042a5` (branched runner, configs, checks). No edits under `param_decomp/` or `nano_param_decomp/`.
+- **Recon:** `optimize()` builds `ComponentModel(...)` from a module global (`run_param_decomp.py:151`), so the runner swaps in a subclass that loads `model_60000.pth` (strict) after construction. `model_60000.pth` and `ppgd_levels_60000.pt` exist. `AdamPGDOptimizer` keeps `_m`, `_v` (dicts by matrix), `_step_count`, `_lr`. Per-particle KL: the main pass's output logits are sliced into the 4 document blocks inside a wrapper of the reconstruction loss, with no extra model forward.
+- **Arms:** `B_T1` (per-document, saved sources, no source warmup), `B_Pool4`, `B_T2d` (batch-wide from 0). Configs `jack/configs/ss2L_branch_*.yaml` and `ss2L_branch_smoke_*.yaml`.
+- **Check:** `CUDA_VISIBLE_DEVICES= python -m jack.check_branched_ppgd`
+
+```
+0 B_T1: keys beyond the shared overrides                                     []
+0 B_Pool4: keys beyond the shared overrides                                  ['pool4']
+0 B_T2d: keys beyond the shared overrides                                    ['multilevel_ppgd']
+1 resumed model weights vs model_60000.pth                                   0.000e+00
+1 B_T1 sources and Adam state vs ppgd_levels_60000.pt                        0.000e+00; step count 180003
+2 particle gradient vs summed per-document gradients                         0.000e+00
+2 (largest particle gradient entry, for scale)                               1.130e-01
+3 reset particle 1: max change in the other three                            0.000e+00
+3 reset particle: step count; max |m|, |v|; fraction of ones; all 0 or 1     0; 0.000e+00; 0.051; True
+3 other particles' Adam step counts                                          [9, 9, 9]
+4 checkpoint round trip: particles and Adam; counters and RNG                0.000e+00; True
+5 B_T1: logged steps; (warm-ups, main) per step; step-0 CI-masked KL         [0, 1, 2, 3, 4]; {(2, 1)}; 1.0219
+5 B_T1: total loss by step                                                   [0.934, 1.552, 1.216, 0.939, 0.915]
+5 B_Pool4: logged steps; (warm-ups, main) per step; step-0 CI-masked KL      [0, 1, 2, 3, 4]; {(2, 1)}; 1.0219
+5 B_Pool4: total loss by step                                                [0.718, 1.817, 1.101, 0.853, 0.823]
+5 B_Pool4: resets so far at each logged step                                 [0, 0, 1, 1, 2]
+```
+
+- **Differences from simply continuing T1 seed 0, shared by all arms:** the decomposition's and causal importance network's AdamW moments were never saved, so they restart at zero; the learning rate is a new cosine from 1.23e-4 to 3e-5 (at the midpoint 7.7e-5, against 5.6e-5 for T1 at step 80k); `dataset_seed: 60000` changes both the training stream and the eval batch.
+- **Choices:** all particles' KL accumulators are cleared at each reset; a checkpoint saved at a multiple of 1,000 steps holds a just-redrawn particle; `B_T2d` was not smoke-run in the loop (its state is the existing batch-level one). `jack/cache_data.py` now ignores the new YAML blocks.
+- **Estimate on H200:** about 1.1 h training and 23 min scoring per arm (from T1's 2 h 46 min for 100k steps), plus about 15 min set-up; one arm per GPU, about 1.75 h wall.
+
+Prediction (Jack):
+
+Interpretation (Jack):
