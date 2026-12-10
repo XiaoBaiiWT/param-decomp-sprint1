@@ -12,7 +12,8 @@ def main(*config_paths: str) -> None:
     load, with the same shuffle seeds as lm_decomposition.py, so runs start without tokenising."""
     for path in config_paths:
         raw = yaml.safe_load(Path(path).read_text())
-        raw.pop("multilevel_ppgd", None)
+        for block in ("multilevel_ppgd", "branch_resume", "pool4"):
+            raw.pop(block, None)
         config = Config(**raw)
         task_config = config.task_config
         assert isinstance(task_config, LMTaskConfig)
