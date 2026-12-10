@@ -1,0 +1,108 @@
+{
+ "per_document": {
+  "arm": "per_document",
+  "levels": [
+   "doc"
+  ],
+  "mean_harm_from_rho_start": 0.49229342859387737,
+  "rho": {
+   "doc": {
+    "median": 0.40813896149576673,
+    "p90": 1.0297318763717298,
+    "frac_drift_beats_noise": 0.9399358630180359,
+    "n_entries": 170784,
+    "n_entries_zero_variance": 0
+   }
+  },
+  "effective_min": 0.0,
+  "effective_max": 1.0,
+  "seconds": 124.49067759513855
+ },
+ "batch_wide_zero_start": {
+  "arm": "batch_wide_zero_start",
+  "levels": [
+   "batch"
+  ],
+  "mean_harm_from_rho_start": 6.568013898754847,
+  "rho": {
+   "batch": {
+    "median": 0.7753019678156463,
+    "p90": 1.3283875823972815,
+    "frac_drift_beats_noise": 0.962338387966156,
+    "n_entries": 7116,
+    "n_entries_zero_variance": 0
+   }
+  },
+  "effective_min": 0.0,
+  "effective_max": 1.0,
+  "seconds": 122.70567560195923
+ },
+ "batch_wide_f3_seed0_start": {
+  "arm": "batch_wide_f3_seed0_start",
+  "levels": [
+   "batch"
+  ],
+  "mean_harm_from_rho_start": 0.1278895388916345,
+  "rho": {
+   "batch": {
+    "median": 2.7859707423995723,
+    "p90": 5.286710006983476,
+    "frac_drift_beats_noise": 0.9966272711753845,
+    "n_entries": 7116,
+    "n_entries_zero_variance": 0
+   }
+  },
+  "effective_min": 0.0,
+  "effective_max": 1.0,
+  "seconds": 120.14730405807495
+ },
+ "batch_wide_f3_seed2_start": {
+  "arm": "batch_wide_f3_seed2_start",
+  "levels": [
+   "batch"
+  ],
+  "mean_harm_from_rho_start": 0.10884013051773989,
+  "rho": {
+   "batch": {
+    "median": 2.632337864196359,
+    "p90": 5.047559159885953,
+    "frac_drift_beats_noise": 0.9953625202178955,
+    "n_entries": 7116,
+    "n_entries_zero_variance": 0
+   }
+  },
+  "effective_min": 0.0,
+  "effective_max": 1.0,
+  "seconds": 119.80741333961487
+ },
+ "combined": {
+  "arm": "combined",
+  "levels": [
+   "batch",
+   "doc"
+  ],
+  "mean_harm_from_rho_start": 0.29814856631953723,
+  "rho": {
+   "batch": {
+    "median": 3.044030943111492,
+    "p90": 4.95772010481096,
+    "frac_drift_beats_noise": 0.9953625202178955,
+    "n_entries": 7116,
+    "n_entries_zero_variance": 0
+   },
+   "doc": {
+    "median": 0.7067397538959294,
+    "p90": 1.1865620893537114,
+    "frac_drift_beats_noise": 0.9856017231941223,
+    "n_entries": 170784,
+    "n_entries_zero_variance": 0
+   }
+  },
+  "effective_min": 0.0,
+  "effective_max": 1.0,
+  "seconds": 130.99505424499512
+ },
+ "decomposition_max_abs_change": {
+  "value": 0.0
+ }
+}

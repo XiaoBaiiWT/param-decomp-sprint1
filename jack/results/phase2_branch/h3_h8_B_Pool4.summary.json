@@ -1,0 +1,17 @@
+{
+ "sparse": {
+  "median_max_harm": 33.72766000032425,
+  "median_median_harm": 22.337784707546234,
+  "mean_carry_over_worst_start": 0.9596519145784035
+ },
+ "zero": {
+  "median_max_harm": 11.858752310276031,
+  "median_median_harm": 11.858752310276031,
+  "mean_carry_over_worst_start": 0.9968734379267781
+ },
+ "zero_no_delta": {
+  "median_max_harm": 11.675162643194199,
+  "median_median_harm": 11.675162643194199,
+  "mean_carry_over_worst_start": 0.9967727132198277
+ }
+}

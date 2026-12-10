@@ -1,0 +1,19 @@
+{
+ "arms": {
+  "0.0": {
+   "T": 0.0,
+   "forward_harm_230_1500": 0.3347125014686209,
+   "forward_harm_230_end": 0.49229342859387737,
+   "quench_harm_1950_2000": 0.9650931551175959,
+   "carry_over_unseen_harm": 0.8023790940642357,
+   "carry_over_ratio": 0.8400777882045656,
+   "on_bound_1000_1500": 0.6073429478171257,
+   "rho_median": 0.45400399255112117,
+   "rho_p90": 1.0639967857567487,
+   "seconds": 124.62666749954224,
+   "predicted_on_bound": 0.5116024085820544
+  }
+ },
+ "chosen_T": 0.015,
+ "reason": "no T > 0 reached 1.2 x T = 0's quench harm: default 0.015"
+}
