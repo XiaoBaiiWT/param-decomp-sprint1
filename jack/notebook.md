@@ -1376,3 +1376,100 @@ batch | seed | harm of the 8 starts, descending                        | >1.0 | 
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-10: zero-cost audits of the Sprint 1 CSVs, logs and saved sources (CPU)
+
+- **Commit:** `37b0bf953` (deep audit script). Previous audit's notes committed first as `7e4e6cada`. No GPU; nothing under `param_decomp/` or `nano_param_decomp/` changed.
+- **Command:** `CUDA_VISIBLE_DEVICES= python -m jack.audit_sprint1_deep`
+- **Recon:**
+  - 8 files `jack/outputs/h200_run/f3_{s-eab2ace8,T1_seed0,T1_seed1,T2a,T2b,T2c,T5,T5b}.csv`, none missing, columns `scope,f,batch,start,ci_kl,adv_kl,harm,harm_unseen_mean,carry_over,seconds`.
+  - All paths for T1 seed 0 (`p-ecb4b4a3`), T1 seed 1 (`p-50605c9a`) and T5b (`p-90b00fa6`) exist.
+  - T5b columns: `train/sac/log_alpha`, `train/sac/kl_bar_over_kappa`, `train/loss/PersistentPGDReconLoss` (logged every 100 steps).
+- **Choices the prompt left open:** carry_over_med is the median over all 40 batch-wide rows; T5b L0 is the eval `l0/0.0_total`; the 24 x 7116 source matrix includes the 12 weight-delta entries; L1 distance is summed over coordinates.
+- **Limit of the shuffled baseline:** permuting rows within a column cannot change the mean pairwise L1 distance (it is a sum of per-column pairwise distances), and changes the mean cosine only through the row norms. So rows (c) and (d) are equal by construction and say nothing about slot clustering.
+- **Outputs:** `jack/outputs/sprint1_deep_audit.json`, `audit_sprint1_deep.log`.
+
+```
+Table 1: batch-wide F3 harm per arm
+arm         | med_of_batch_medians | med_of_batch_2nd_max | med_of_batch_max | frac_starts_gt_10 | frac_starts_gt_15 | carry_over_med
+s-eab2ace8  |                0.079 |                0.979 |            4.573 |             0.000 |             0.000 |          0.869
+T1_seed0    |                7.037 |               10.225 |           15.431 |             0.225 |             0.100 |          0.991
+T1_seed1    |                8.378 |                9.115 |            9.880 |             0.025 |             0.025 |          0.987
+T2a         |                8.916 |               13.857 |           14.422 |             0.250 |             0.050 |          0.989
+T5          |                7.322 |               11.362 |           14.719 |             0.225 |             0.050 |          0.981
+T2b         |               26.546 |               34.459 |           39.621 |             1.000 |             0.950 |          0.998
+T2c         |               10.698 |               28.471 |           34.708 |             0.550 |             0.300 |          0.992
+T5b         |               22.424 |               26.389 |           34.512 |             1.000 |             1.000 |          0.998
+
+Table 2: batch-wide F3 harm by start index
+arm       | start | batch0 batch1 batch2 batch3 batch4 |   mean |    max
+T1_seed0  |     0 |   9.53   8.31   8.69  10.22  10.90 |   9.53 |  10.90
+T1_seed0  |     1 |   7.20   6.81   7.39   7.15   7.54 |   7.21 |   7.54
+T1_seed0  |     2 |  15.84  15.02  15.43  14.76  16.54 |  15.52 |  16.54
+T1_seed0  |     3 |   6.79   6.43   6.64   6.26   6.37 |   6.50 |   6.79
+T1_seed0  |     4 |   6.88   6.84   6.81   6.94   6.71 |   6.84 |   6.94
+T1_seed0  |     5 |   6.54   6.38   6.52   6.52   6.41 |   6.47 |   6.54
+T1_seed0  |     6 |   6.81   7.40   6.75   7.77   7.71 |   7.29 |   7.77
+T1_seed0  |     7 |  10.62   7.01   6.88   7.18  11.56 |   8.65 |  11.56
+T1_seed1  |     0 |  20.90   4.35   2.67   6.55   4.46 |   7.78 |  20.90
+T1_seed1  |     1 |   8.64   7.98   8.42   6.60   8.15 |   7.96 |   8.64
+T1_seed1  |     2 |   3.89   6.47   6.14   6.15   6.84 |   5.90 |   6.84
+T1_seed1  |     3 |   8.98   9.88   8.97   9.06   9.96 |   9.37 |   9.96
+T1_seed1  |     4 |   5.57   8.36   5.69   8.89   9.61 |   7.63 |   9.61
+T1_seed1  |     5 |   9.12   9.25   9.13   9.35   9.29 |   9.23 |   9.35
+T1_seed1  |     6 |   8.59   8.56   8.34   8.75   8.33 |   8.51 |   8.75
+T1_seed1  |     7 |   8.74   9.45   8.71   7.62   6.55 |   8.21 |   9.45
+T2a       |     0 |   9.00   8.85   8.52   8.67   7.17 |   8.44 |   9.00
+T2a       |     1 |  13.86  13.87  14.42  14.99  13.87 |  14.20 |  14.99
+T2a       |     2 |   4.85   5.47   4.93   4.90   4.98 |   5.03 |   5.47
+T2a       |     3 |  15.64  13.03  14.14  15.95   5.86 |  12.92 |  15.95
+T2a       |     4 |   8.84   9.29  10.71   9.02   8.46 |   9.26 |  10.71
+T2a       |     5 |   9.20   9.22   9.32   9.47   4.52 |   8.35 |   9.47
+T2a       |     6 |   7.31   4.05   5.10   8.34   4.20 |   5.80 |   8.34
+T2a       |     7 |   4.10   9.40   4.20   4.28   4.22 |   5.24 |   9.40
+T5        |     0 |   4.79   4.84   4.67   8.80   7.14 |   6.05 |   8.80
+T5        |     1 |   6.80   6.61   6.57   6.78   6.53 |   6.66 |   6.80
+T5        |     2 |  14.63  14.72  14.10  14.35   5.14 |  12.59 |  14.72
+T5        |     3 |  35.87  10.18  34.29  11.36  11.72 |  20.68 |  35.87
+T5        |     4 |   1.61   9.46   8.89   8.83   9.00 |   7.56 |   9.46
+T5        |     5 |   2.07   9.23   2.27   8.55   2.51 |   4.93 |   9.23
+T5        |     6 |   7.84   7.77   7.62   9.82   9.59 |   8.53 |   9.82
+T5        |     7 |   8.45   2.86   2.90   2.98   3.46 |   4.13 |   8.45
+
+Table 3: T5b training trace beside T1 seed 0
+  step | T5b_log_alpha | T5b_kl_over_kappa | T5b_ppgd_loss | T1s0_ppgd_loss | T5b_ci_kl | T5b_L0
+  1000 |         2.607 |             0.070 |         1.757 |          4.334 |    0.7981 | 330.60
+  5000 |         1.585 |             0.529 |         0.951 |          2.930 |    0.4970 | 653.97
+ 10000 |         1.222 |             0.716 |         0.723 |          1.709 |    0.3813 | 645.44
+ 20000 |         0.881 |             0.724 |         0.551 |          0.740 |    0.3387 | 457.94
+ 40000 |         0.370 |             0.703 |         0.408 |          0.538 |    0.4311 | 198.46
+ 60000 |         0.231 |             0.749 |         0.363 |          0.514 |    0.4382 |  93.06
+ 80000 |         0.135 |             0.756 |         0.337 |          0.513 |    0.4645 |  61.50
+100000 |         0.040 |             0.859 |         0.361 |          0.585 |    0.4585 |  51.04
+
+Table 4: T5b over steps 80,000 to 100,000
+n_logged_rows        | 201.000
+log_alpha_min        | 0.040
+log_alpha_max        | 0.254
+log_alpha_range      | 0.214
+log_alpha_std        | 0.037
+mean_kl_over_kappa   | 0.990
+
+Table 5: saved per-document sources at step 100,000 (24 slots)
+quantity           |   T1_seed0 |   T1_seed1
+n_coordinates      |  7116.0000 |  7116.0000
+delta_mean         |     0.6593 |     0.5882
+delta_frac_at_1    |     0.0625 |     0.0347
+frac_at_0          |     0.1889 |     0.1909
+frac_at_1          |     0.3238 |     0.3223
+frac_mid           |     0.4873 |     0.4867
+mean               |     0.5895 |     0.5890
+cosine             |     0.6295 |     0.6318
+l1                 |  3363.8435 |  3336.4200
+shuffled_cosine    |     0.6301 |     0.6328
+shuffled_l1        |  3363.8435 |  3336.4200
+```
+
+Prediction (Jack):
+
+Interpretation (Jack):
