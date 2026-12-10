@@ -1473,3 +1473,43 @@ shuffled_l1        |  3363.8435 |  3336.4200
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-10: Phase 2 GPU diagnostics, built and checked on CPU (not run on GPU)
+
+- **Commit:** `1418a20be` (Phase 2 diagnostic scripts and checks). No GPU; no edits to `param_decomp/`, `nano_param_decomp/`, `score_scopes.py`, `pooling_test.py` or `run_multilevel_ppgd.py`.
+- **Files:** `jack/score_h3_h8.py`, `jack/f5_pool_bench.py`, `jack/check_phase2_diag.py`.
+- **Check:** `CUDA_VISIBLE_DEVICES= python -m jack.check_phase2_diag` (log `jack/outputs/check_phase2_diag.log`).
+
+```
+1 pgd_batch_wide vs run_scope batch_wide: KL                         0.000e+00
+1 pgd_batch_wide vs run_scope batch_wide: sources                    0.000e+00
+2 zero start: KL before step 0 vs CI-masked KL                       0.000e+00
+2 zero_no_delta: max |weight-delta source| after 5 steps             0.000e+00
+3 pool4_disjoint gradient vs summed per-document gradients           0.000e+00
+3 (largest particle gradient entry, for scale)                       1.343e-01
+4 pool4_sample1 particle 0: max change in r; Adam step count         3.177e-02; 3
+4 particle 1: max change in r, adam_m, adam_v; step count            0.000e+00; 0
+4 particle 2: max change in r, adam_m, adam_v; step count            0.000e+00; 0
+4 particle 3: max change in r, adam_m, adam_v; step count            0.000e+00; 0
+5 score_h3_h8: CSV rows, all finite                                  25, True
+5 f5_pool_bench: arms, JSONL lines, all finite                       5, 30, True
+5 f5_pool_bench: decomposition max abs change                        0.000e+00
+```
+
+- **Choices the prompt left open:**
+  - pool4 sample1 rho is computed per particle (each sees about 1/4 of the steps), reported as a list of 4.
+  - Final-step source diagnostics use the sources at which the last main-update gradient was taken (before that update); for sample1, each particle's own last one.
+  - The F5 smoke run uses real `train[:64]` and unseen batches at 8 x 512, not random tokens; the other checks use random tokens.
+- **Estimates on one H200** (45 s per 640-step search, about 4 min per F5 arm): (a) 190 searches, 2.4 h; (b) 2.4 h; (c) 30 searches, 23 min; (d) 5 arms, 20 min; total about 5.5 h.
+- **Commands** (repo root on the GPU machine; needs `jack/outputs/scoring_batches.pt` and both T1 run directories with `final_config.yaml` and `model_100000.pth`):
+
+```bash
+python -m jack.score_h3_h8 --checkpoint ~/param_decomp_out/decompositions/p-ecb4b4a3/model_100000.pth --ci_rmsnorm True --k_uniform 32 --out_path jack/outputs/h3_h8_T1_seed0.csv
+python -m jack.score_h3_h8 --checkpoint ~/param_decomp_out/decompositions/p-50605c9a/model_100000.pth --ci_rmsnorm True --k_uniform 32 --out_path jack/outputs/h3_h8_T1_seed1.csv
+python -m jack.score_h3_h8 --checkpoint /home/nus_founder/goodfire/s-eab2ace8_local/model_400000.pth --ci_rmsnorm False --k_uniform 0 --k_sparse 4 --out_path jack/outputs/h3_h8_s-eab2ace8.csv
+python -m jack.f5_pool_bench --checkpoint ~/param_decomp_out/decompositions/p-ecb4b4a3/model_100000.pth --ci_rmsnorm True
+```
+
+Prediction (Jack):
+
+Interpretation (Jack):
