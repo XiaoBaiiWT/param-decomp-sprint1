@@ -1308,3 +1308,71 @@ rsync -az -e "$E" --exclude scoring_batches.pt $R:$P/jack/outputs/ jack/outputs/
 Prediction (Jack):
 
 Interpretation (Jack):
+
+## 2026-12-10: read-only audits of T1 seed 0 vs T1 seed 1 (CPU)
+
+- **Commit:** `e7ec450d5` (audit scripts). Nothing under `param_decomp/` or `nano_param_decomp/` changed; no GPU.
+- **Commands:** `CUDA_VISIBLE_DEVICES= python -m jack.audit_cancellation` (40 s), then `CUDA_VISIBLE_DEVICES= python -m jack.audit_t1_logs`.
+- **Recon:**
+  - `Components.U` is (C, d_out) and `Components.V` is (d_in, C), so `U_mat = U.T`, `V_mat = V`. The target weight is `model.target_weight(k)` and the weight delta is `model.calc_weight_deltas()[k]` (target minus V@U, transposed to (d_out, d_in)).
+  - Eval columns in `metrics.jsonl`: `ce_kl/kl_ci_masked`, `l0/0.0_total`, `loss/PGDReconLoss` (20-step PGD).
+  - F3 files: `jack/outputs/h200_run/f3_T1_seed0.csv`, `f3_T1_seed1.csv`. T2c's run is `p-a9b3d458`.
+- **Deviations:** the scaffold was reformatted by ruff, with no logic change. Both assertions passed on all 11 checkpoints and 12 matrices.
+- **Outputs:** `jack/outputs/h1_cancellation_audit.json` (with per-matrix values), `h2_h3_log_audit.json`.
+
+**Weight cancellation, mean over the 12 decomposed matrices** (R2 = sum of squared subcomponent norms / squared norm of their sum; R1 = the same with unsquared norms; cancel_frac = size of the negative cross terms / squared norm of the sum; cos = pairwise cosine between subcomponents):
+
+```
+name             |      R2 |      R1 | cancel_frac | delta_rel |  cos_p01 |  cos_min
+s-eab2ace8_400k  |   1.571 |   21.94 |       1.582 |    0.0014 |  -0.0258 |  -0.2705
+T1_s0_20k        |   1.197 |   23.18 |       1.110 |    0.0015 |  -0.0187 |  -0.0877
+T1_s0_40k        |   1.075 |   20.36 |       0.848 |    0.0012 |  -0.0178 |  -0.1223
+T1_s0_60k        |   1.089 |   20.06 |       0.857 |    0.0008 |  -0.0183 |  -0.1406
+T1_s0_80k        |   1.108 |   20.06 |       0.897 |    0.0006 |  -0.0190 |  -0.1693
+T1_s0_100k       |   1.112 |   20.01 |       0.919 |    0.0005 |  -0.0194 |  -0.1781
+T1_s1_20k        |   1.196 |   23.17 |       1.113 |    0.0016 |  -0.0189 |  -0.0887
+T1_s1_40k        |   1.071 |   20.33 |       0.846 |    0.0013 |  -0.0178 |  -0.1020
+T1_s1_60k        |   1.082 |   20.02 |       0.851 |    0.0008 |  -0.0182 |  -0.1253
+T1_s1_80k        |   1.099 |   20.01 |       0.886 |    0.0005 |  -0.0190 |  -0.1444
+T1_s1_100k       |   1.106 |   20.00 |       0.913 |    0.0004 |  -0.0196 |  -0.1506
+```
+
+**Logged evals, and the batch-wide F3 harm of each of the 8 starts:**
+
+```
+run       |   step | CI-masked KL | total L0 | 20-step PGD KL
+T1_seed0  |  10000 |       0.7659 |   646.76 |        12.3156
+T1_seed0  |  20000 |       0.8422 |   378.33 |         6.1282
+T1_seed0  |  40000 |       0.5784 |   170.67 |         4.6352
+T1_seed0  |  60000 |       0.5216 |    87.29 |         5.0295
+T1_seed0  |  80000 |       0.5195 |    61.09 |         2.5803
+T1_seed0  | 100000 |       0.5787 |    52.91 |         2.1406
+T1_seed1  |  10000 |       0.7092 |   623.58 |        12.0861
+T1_seed1  |  20000 |       0.8550 |   390.11 |         6.8066
+T1_seed1  |  40000 |       0.5455 |   167.83 |         3.9142
+T1_seed1  |  60000 |       0.5232 |    87.80 |         6.2889
+T1_seed1  |  80000 |       0.5065 |    60.93 |         4.6967
+T1_seed1  | 100000 |       0.4983 |    52.93 |         2.4510
+T2c       |  10000 |       7.0491 |   541.11 |        22.4144
+T2c       |  20000 |       0.4218 |   454.40 |        29.9080
+T2c       |  40000 |       0.5817 |   194.45 |         8.0741
+T2c       |  60000 |       0.3997 |   115.90 |        25.3483
+T2c       |  80000 |       0.6379 |    71.80 |        22.4709
+T2c       | 100000 |       4.8757 |    74.10 |         7.1030
+
+batch | seed | harm of the 8 starts, descending                        | >1.0 | median |    max
+    0 |    0 |  15.84  10.62   9.53   7.20   6.88   6.81   6.79   6.54 |    8 |   7.04 |  15.84
+    0 |    1 |  20.90   9.12   8.98   8.74   8.64   8.59   5.57   3.89 |    8 |   8.69 |  20.90
+    1 |    0 |  15.02   8.31   7.40   7.01   6.84   6.81   6.43   6.38 |    8 |   6.92 |  15.02
+    1 |    1 |   9.88   9.45   9.25   8.56   8.36   7.98   6.47   4.35 |    8 |   8.46 |   9.88
+    2 |    0 |  15.43   8.69   7.39   6.88   6.81   6.75   6.64   6.52 |    8 |   6.84 |  15.43
+    2 |    1 |   9.13   8.97   8.71   8.42   8.34   6.14   5.69   2.67 |    8 |   8.38 |   9.13
+    3 |    0 |  14.76  10.22   7.77   7.18   7.15   6.94   6.52   6.26 |    8 |   7.17 |  14.76
+    3 |    1 |   9.35   9.06   8.89   8.75   7.62   6.60   6.55   6.15 |    8 |   8.18 |   9.35
+    4 |    0 |  16.54  11.56  10.90   7.71   7.54   6.71   6.41   6.37 |    8 |   7.62 |  16.54
+    4 |    1 |   9.96   9.61   9.29   8.33   8.15   6.84   6.55   4.46 |    8 |   8.24 |   9.96
+```
+
+Prediction (Jack):
+
+Interpretation (Jack):
