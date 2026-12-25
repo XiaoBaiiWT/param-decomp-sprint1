@@ -1,64 +1,128 @@
-# Math notes
+# Math Notes
 
-Sections 1, 2, 4 and 5 are checked against the code (file and line given). Section 3 mixes code-verified statements with two derived items, labelled there.
+Sections 1, 2, 4, and 5 are verified against code (paths and line numbers cited). Section 3 mixes code-verified update rules with two analytical items, labeled inline. Section 6 gives exact random-mask baselines. Throughout, $\log$ denotes the natural logarithm (nats) and $\odot$ denotes the elementwise (Hadamard) product.
 
-## 1. VPD parameterization, sources and masks
+## 1. VPD Parameterization, Sources, and Masks
 
-Each decomposed weight is `W = U Vᵀ + Δ` with `U Vᵀ = Σ_c u_c v_cᵀ` over C subcomponents and `Δ` the weight-delta component (`Δ = W_target − U Vᵀ`). A masked weight is
+Each decomposed target weight matrix $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ is written as $W = U V^\top + \Delta$, where $U \in \mathbb{R}^{d_{\mathrm{out}} \times C}$, $V \in \mathbb{R}^{d_{\mathrm{in}} \times C}$, $U V^\top = \sum_{c=1}^{C} u_c v_c^\top$, and $\Delta := W - U V^\top$ is the residual. The masked weight (abbreviated $W(m)$) is
 
-`W(m) = U diag(m) Vᵀ + r_Δ Δ`, with `m = g + (1 − g) r`,
+$$
+W(m) = U \operatorname{diag}(m) V^\top + r_\Delta \Delta, \qquad m = g + (1 - g) \odot r,
+$$
 
-where `g ∈ [0, 1]^C` is the causal importance and `r ∈ [0, 1]^C` the source; `r_Δ` is the source of the delta component itself (no causal importance). Per matrix there are C + 1 sources; over the 12 matrices of the 2-layer decomposition that is 7,116 coordinates. `r = 0` gives the CI-masked model (`m = g`), `r = 1` the unmasked one.
+where $g \in [0, 1]^C$ is the causal importance, $r \in [0, 1]^C$ is the subcomponent source, and $r_\Delta \in [0, 1]$ is the delta source (no causal importance). Each matrix has $C + 1$ sources; across all 12 matrices of the 2-layer decomposition, this totals $N = 7{,}116$ coordinates ($7{,}104$ rank-1 subcomponents plus $12$ residual sources). Setting $r = \mathbf{0}$ yields the CI mask $m = g$ (with $r_\Delta$ still controlling $\Delta$); setting $(r, r_\Delta) = (\mathbf{1}, 1)$ recovers the unmasked weight $W$.
 
-Under `r ~ U(0,1)`: `E[m] = g + (1 − g)/2 = (1 + g)/2`, `Var[m] = (1 − g)² / 12`. Under `r ~ Bern(0.5)`: the same mean, `Var[m] = (1 − g)² / 4`. So the two are equal in mean and differ in spread by 3×; the training adversary leaves both families and searches `[0, 1]^7116` by sign-gradient or Adam steps, clamped to the box.
+Conditioned on $g_i$, the two reference initialization families share the same mean but differ by $3\times$ in variance ($\sqrt{3}\times$ in standard deviation):
 
-## 2. Gradient SNR ρ (verified: `jack/pooling_test.py:79-91`)
+| Source distribution | $\mathbb{E}[m_i \mid g_i]$ | $\operatorname{Var}(m_i \mid g_i)$ |
+| :--- | :---: | :---: |
+| $r_i \sim \mathrm{Uniform}(0, 1)$ | $\dfrac{1 + g_i}{2}$ | $\dfrac{(1 - g_i)^2}{12}$ |
+| $r_i \sim \mathrm{Bernoulli}(0.5)$ | $\dfrac{1 + g_i}{2}$ | $\dfrac{(1 - g_i)^2}{4}$ |
 
-For source entry i, with `g_i(t)` its main-update gradient at step t, over steps `t = 230 … 2,000` (n = 1,771 values):
+During optimization, the adversary leaves both families and searches $[0, 1]^N$ via Adam or sign-gradient steps projected onto the box.
 
-`ρ_i = |mean_t g_i(t)| / sqrt( (Σ_t g_i(t)² − n · mean_t g_i(t)²) / (n − 1) )`.
+## 2. Gradient SNR $\rho$ (`jack/pooling_test.py:79-91`)
 
-Entries with zero variance are dropped (none occurred). `Frac drift > noise` = fraction of entries with `4 / ρ_i² < 1,770` (the number of steps after 230). Training Adam in F5: lr 0.01 held constant, β₁ = 0.5, β₂ = 0.99 (`jack/run_multilevel_ppgd.py:26`).
+For coordinate $i$, let $g_i(t)$ denote its main-update gradient at step $t$ *(distinct from causal importance $g$ in §1)*. Over $t \in \{230, \dots, 2{,}000\}$ ($n = 1{,}771$ steps):
 
-## 3. T5: Langevin-style source update (verified: `jack/run_multilevel_ppgd.py:265-294`)
+$$
+\bar{g}_i = \frac{1}{n}\sum_{t=230}^{2000} g_i(t), \qquad s_i^2 = \frac{1}{n - 1}\!\left(\sum_{t=230}^{2000} g_i(t)^2 - n\bar{g}_i^2\right), \qquad \rho_i = \frac{\lvert \bar{g}_i \rvert}{s_i}.
+$$
 
-After each Adam step on the document-level sources, with η the current source lr (0.01) and fixed T = 0.015:
+- **Zero-variance filter:** entries with $s_i^2 = 0$ are dropped (none occurred).
+- **Frac drift > noise:** fraction of entries with $4 / \rho_i^2 < 1{,}770$ (equivalently $\rho_i > 2/\sqrt{1{,}770} \approx 0.0475$, where $K = 1{,}770$ is the number of steps after $t = 230$—the threshold where cumulative drift $K\lvert \bar{g}_i \rvert$ exceeds $2\sqrt{K}\,s_i$).
+- **F5 optimizer** (`jack/run_multilevel_ppgd.py:26`): Adam with constant $\eta = 0.01$, $\beta_1 = 0.5$, $\beta_2 = 0.99$.
 
-`r ← r + sqrt(2 η T) ξ`, `ξ ~ N(0, I)`, then the projection onto [0, 1] (nested projection across levels). Noise std per entry per update = sqrt(2 × 0.01 × 0.015) ≈ 0.0173. T is constant (not annealed); η changes only during the 2.5% warm-up of the lr schedule. The noise is added to the source, not to the gradient or to Adam's moments, so the drift term is Adam's normalised step and the update is not exact Langevin dynamics.
+## 3. T5: Langevin-Style Source Update (`jack/run_multilevel_ppgd.py:265-294`)
 
-- **Asymmetric clipping drift (derived, exact for the kick alone):** the projection removes the outward half of a kick at a bound. At `r_i = 0` a kick `ξ ~ N(0, 2ηT)` is clamped to `max(0, ·)`, so its mean displacement is
-  `E[max(0, N(0, 2ηT))] = sqrt(2ηT) / sqrt(2π) = sqrt(ηT / π)`,
-  about 0.0069 per kick at η = 0.01, T = 0.015 (a Monte Carlo check of 4 million draws gives 0.0069), ignoring Adam's drift. By symmetry the push at `r_i = 1` is the same size and points inward (`E[min(0, N)] = −sqrt(ηT/π)`).
-- **Crossover temperature `T* = 1.5 η / (1 + ρ²)` is a rough back-of-the-envelope heuristic, not a derived or measured result.** It equates the variance of the reused-batch source update with the injected Langevin variance. The three source updates of a training step reuse one batch, so the sign-like Adam steps of size about η add coherently: variance about `(3η)² = 9η²`, scaled by `1/(1 + ρ²)` for the noise share of the gradient (ρ the gradient SNR of section 2). The Langevin noise per training step is three kicks of variance `2ηT` each, i.e. `6ηT`. Setting `9η² / (1 + ρ²) = 6ηT` gives `T* = 1.5 η / (1 + ρ²)`. It ignores Adam momentum and normalisation (β₁ = 0.5, β₂ = 0.99) and the clipping above. At η = 0.01 it gives T* = 0.0093 for ρ = 0.78 and 0.0018 for ρ = 2.7; it is not compared with the F4 sweep here.
+After each Adam step on document-level sources, with current source learning rate $\eta$ ($0.01$) and fixed $T = 0.015$:
 
-## 4. T5b: mean-field SAC adversary (verified: `jack/run_sac_ppgd.py`)
+$$
+r \leftarrow \Pi_{[0, 1]}\!\left(r_{\mathrm{Adam}} + \sqrt{2\eta T}\,\xi\right), \qquad \xi \sim \mathcal{N}(0, I),
+$$
 
-State: a logit `h` per source coordinate (per document), not `r`. Each source update draws
+where $\Pi_{[0, 1]}$ is nested projection onto $[0, 1]$ across levels. Per-coordinate noise std is $\sqrt{2\eta T} \approx 0.0173$. $T$ is unannealed; $\eta$ varies only during the $2.5\%$ warm-up. Because noise is added to $r$ rather than the gradient or Adam's moments, the drift term is Adam's normalized step, so this is not exact Langevin dynamics.
 
-`ε = log u − log(1 − u)`, `u ~ U(0,1)` (clamped to [1e-6, 1 − 1e-6]), `r = σ((h + ε) / τ)`, τ = 0.5,
+- **Asymmetric clipping drift *(derived; kick alone, ignoring Adam drift)*:** At a boundary, projection removes the outward half of a kick $z \sim \mathcal{N}(0, 2\eta T)$. By symmetry at $r_i = 0$ and $r_i = 1$, the mean inward displacement is
 
-so `r` is a relaxed Bernoulli sample with `q = σ(h)`. Worked example (inputs: logit `h = 0`, uniform draw `u = 0.7`, temperature `τ = 0.5`): `ε = ln(0.7/0.3) = 0.847` and `r = σ((0 + 0.847) / 0.5) = σ(1.695) = 0.845`.
+  $$
+  \mathbb{E}[\max(0, z)] = -\mathbb{E}[\min(0, z)] = \frac{\sqrt{2\eta T}}{\sqrt{2\pi}} = \sqrt{\frac{\eta T}{\pi}} \approx 0.0069 \text{ per kick}
+  $$
 
-Objective ascended by Adam on `h`: `mean L − α · KLbar`, where `KLbar` is the mean over coordinates of `KL(Bern(σ(h)) ‖ Bern(π))` (gradient `q(1 − q)(h − logit π) / N` per coordinate). Worked example (inputs: logit `h = 0`, so `q = σ(0) = 0.5`; prior `π = 0.8`): `0.5 ln(0.5/0.8) + 0.5 ln(0.5/0.2) = −0.235 + 0.458 = 0.223` nats.
+  (matching a $4 \times 10^6$-draw Monte Carlo check to $0.0069$).
 
-Prior π: from an EMA (decay 0.99) of each subcomponent's mean causal importance, recomputed every `prior_every` steps (1,000 in T5b): the top 25% by EMA get π = 0.8, the rest 0.05, and the delta slot 0.5. Where π changes, `h` is reset to `logit π` and its Adam state to zero.
+- **Crossover temperature $T^*$ *(heuristic; not derived or measured)*:** Each training step runs 3 source updates on the same batch. Treating sign-like Adam steps of size $\approx \eta$ as adding coherently gives variance $\approx (3\eta)^2 = 9\eta^2$; scaling by the gradient's noise-variance share $1/(1 + \rho^2)$ yields $9\eta^2 / (1 + \rho^2)$. Three independent kicks add variance $3(2\eta T) = 6\eta T$. Equating the two gives
 
-Entropy coefficient: auto-tuned, not fixed, once per training step on the main update: `log α ← log α + α_lr · clip(KLbar / κ − 1, −1, 1)`, κ = 0.1, `α_lr` = 0.02, α₀ = 33.697. α rises when KLbar exceeds κ. This is a clipped log-space controller, not SAC's gradient-based dual update.
+  $$
+  T^* = \frac{1.5\,\eta}{1 + \rho^2}.
+  $$
 
-## 5. Weight-Gram matrix and the H1 audit (verified: `jack/audit_cancellation.py:30-60`)
+  At $\eta = 0.01$, $T^* \approx 0.0093$ for $\rho = 0.78$ and $T^* \approx 0.0018$ for $\rho = 2.7$. This ignores Adam's momentum/normalization ($\beta_1 = 0.5, \beta_2 = 0.99$), how normalization alters the noise fraction, and boundary clipping; it is not compared with the F4 sweep here.
 
-`G = (UᵀU) ∘ (VᵀV)` (Hadamard product, C × C). Its entries are the Frobenius inner products `G_ij = ⟨u_i v_iᵀ, u_j v_jᵀ⟩`, so `Σ_ij G_ij = ‖U Vᵀ‖_F²` (the script asserts this to 1e-4). With `total = Σ_ij G_ij`:
+## 4. T5b: Mean-Field SAC Adversary (`jack/run_sac_ppgd.py`)
 
-- `R2 = Σ_i G_ii / total`; `R1 = Σ_i sqrt(G_ii) / sqrt(total)`.
-- `cancel_frac = Σ_{i≠j} max(−G_ij, 0) / total`.
-- `delta_rel = ‖Δ‖_F / ‖W‖_F`.
+- **State and sampling:** Each document stores unconstrained logits $h \in \mathbb{R}^N$ (defining marginal probabilities $q_i = \sigma(h_i)$) rather than $r$. Each update draws a relaxed Bernoulli (Gumbel-sigmoid) sample with $\tau = 0.5$:
 
-## 6. Random-mask baselines (for overlap statistics on 7,116 coordinates)
+  $$
+  \varepsilon_i = \log\frac{u_i}{1 - u_i}, \qquad u_i \sim \mathrm{Uniform}(0, 1) \text{ clamped to } [10^{-6}, 1 - 10^{-6}], \qquad r_i = \sigma\!\left(\frac{h_i + \varepsilon_i}{\tau}\right).
+  $$
 
-Let a, b be independent 50%-dense binary masks (each coordinate Bernoulli(0.5)). Per coordinate: `P(a=b=1) = 1/4`, `P(a=1 or b=1) = 3/4`, `E|a − b| = 1/2`, `E[a²] = 1/2`.
+  *Check:* $h = 0$, $u = 0.7$, $\tau = 0.5 \implies \varepsilon = \log(0.7/0.3) \approx 0.847$, $r = \sigma(0.847/0.5) = \sigma(1.695) \approx 0.845$ (exact: $49/58$).
 
-- Jaccard: `(1/4) / (3/4) = 1/3 ≈ 0.33`.
-- Cosine: `E[ab] / E[a²] = (1/4)/(1/2) = 0.50`.
-- Total pairwise L1: `7,116 × 1/2 = 3,558`.
+- **Optimizer for $h$:** Adam with `lr = 0.05` (`level_settings.doc.lr`, overriding default `0.01`), $\beta_1 = 0.5$, $\beta_2 = 0.99$, $\epsilon = 10^{-8}$, and a $2.5\%$ warm-up schedule.
 
-For independent `U(0,1)` sources: `E|U₁ − U₂| = 1/3` per coordinate (total 7,116 / 3 = 2,372), `E[U] = 1/2`, cosine `E[U₁U₂]/E[U²] = (1/4)/(1/3) = 0.75`. (The values 0.50 and 1/3 therefore also appear as `E[U]` and `E|U₁ − U₂|`; the Jaccard and cosine baselines above are the binary-mask ones.)
+- **Objective (ascended by Adam on $h$):**
+
+  $$
+  \mathcal{J}(h) = \bar{L} - \alpha\,\overline{\mathrm{KL}}, \qquad \overline{\mathrm{KL}} = \frac{1}{N}\sum_{i=1}^{N} D_{\mathrm{KL}}\!\big(\mathrm{Bern}(q_i) \,\|\, \mathrm{Bern}(\pi_i)\big),
+  $$
+
+  where $\dfrac{\partial \overline{\mathrm{KL}}}{\partial h_i} = \dfrac{1}{N}\,q_i(1 - q_i)\big(h_i - \operatorname{logit}(\pi_i)\big)$, so the penalty contributes $-\alpha\,\partial \overline{\mathrm{KL}}/\partial h_i$ to $\partial \mathcal{J}/\partial h_i$.
+
+  *Check:* $h = 0$ ($q = 0.5$), $\pi = 0.8 \implies 0.5\log(0.5/0.8) + 0.5\log(0.5/0.2) \approx -0.235 + 0.458 = 0.223\text{ nats}$.
+
+- **Sparse prior $\pi$:** Built from an EMA (decay $0.99$) of each subcomponent's mean causal importance, recomputed every `prior_every = 1,000` steps:
+
+  $$
+  \pi_i = \begin{cases} 0.8 & \text{top } 25\% \text{ by EMA,} \\ 0.05 & \text{bottom } 75\% \text{ by EMA,} \\ 0.5 & \text{delta slot.} \end{cases}
+  $$
+
+  Wherever $\pi_i$ changes, $h_i$ is reset to $\operatorname{logit}(\pi_i)$ and its Adam state is zeroed.
+
+- **Entropy coefficient $\alpha$:** Updated once per training step on the main update with $\kappa = 0.1$, $\alpha_{\mathrm{lr}} = 0.02$, and $\alpha_0 = 33.697$:
+
+  $$
+  \log \alpha \leftarrow \log \alpha + \alpha_{\mathrm{lr}} \cdot \operatorname{clip}\!\left(\frac{\overline{\mathrm{KL}}}{\kappa} - 1,\; -1,\; 1\right).
+  $$
+
+  $\alpha$ rises whenever $\overline{\mathrm{KL}} > \kappa$. This is a clipped log-space multiplicative controller, not SAC's standard gradient-based dual update.
+
+## 5. Weight-Gram Matrix and H1 Audit (`jack/audit_cancellation.py:30-60`)
+
+Define $G := (U^\top U) \odot (V^\top V) \in \mathbb{R}^{C \times C}$, whose entries are the Frobenius inner products $G_{ij} = \langle u_i v_i^\top, u_j v_j^\top \rangle_F = (u_i^\top u_j)(v_i^\top v_j)$. With $S := \sum_{i,j} G_{ij} = \|U V^\top\|_F^2$ (asserted in code to $10^{-4}$):
+
+$$
+R_2 = \frac{1}{S}\sum_{i=1}^{C} G_{ii} = \frac{\sum_i \|u_i v_i^\top\|_F^2}{\|U V^\top\|_F^2}, \qquad R_1 = \frac{1}{\sqrt{S}}\sum_{i=1}^{C} \sqrt{G_{ii}} = \frac{\sum_i \|u_i v_i^\top\|_F}{\|U V^\top\|_F},
+$$
+
+$$
+\texttt{cancel\_frac} = \frac{1}{S}\sum_{i \neq j} \max(-G_{ij}, 0), \qquad \texttt{delta\_rel} = \frac{\|\Delta\|_F}{\|W\|_F}.
+$$
+
+*(Note: `cancel_frac` sums over ordered off-diagonal pairs $i \neq j$, matching $S = \sum_i G_{ii} + \sum_{i \neq j} G_{ij}$.)*
+
+## 6. Random-Mask Baselines ($N = 7{,}116$ Coordinates)
+
+For independent $a, b \in [0, 1]^N$ with i.i.d. coordinates, the per-coordinate and $L_1$ entries are exact expectations; Jaccard and cosine are the large-$N$ ratio-of-expectations limits:
+
+| Quantity | $\mathrm{Bernoulli}(0.5)$ | $\mathrm{Uniform}(0, 1)$ |
+| :--- | :---: | :---: |
+| $\mathbb{E}[a_i]$ | $1/2$ | $1/2$ |
+| $\mathbb{E}[a_i^2]$ | $1/2$ | $1/3$ |
+| $\mathbb{E}[a_i b_i]$ | $1/4$ | $1/4$ |
+| $\mathbb{E}\lvert a_i - b_i \rvert$ | $1/2$ | $1/3$ |
+| Total $\mathbb{E}\lVert a - b \rVert_1$ | $3{,}558$ | $2{,}372$ |
+| Jaccard $\dfrac{\mathbb{P}(a_i = b_i = 1)}{\mathbb{P}(a_i = 1 \lor b_i = 1)}$ | $1/3 \approx 0.33$ | — |
+| Cosine $\dfrac{\mathbb{E}[a_i b_i]}{\mathbb{E}[a_i^2]}$ | $0.50$ | $0.75$ |
+
+*(The Jaccard and cosine baselines above are for binary $\mathrm{Bernoulli}(0.5)$ masks, even though $1/3$ and $0.50$ also coincide numerically with $\mathbb{E}\lvert a_i - b_i \rvert$ and $\mathbb{E}[a_i]$ under $\mathrm{Uniform}(0, 1)$.)*
