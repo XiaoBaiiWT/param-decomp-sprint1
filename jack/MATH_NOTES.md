@@ -109,7 +109,11 @@ $$
 \texttt{cancel\_frac} = \frac{1}{S}\sum_{i \neq j} \max(-G_{ij}, 0), \qquad \texttt{delta\_rel} = \frac{\|\Delta\|_F}{\|W\|_F}.
 $$
 
-*(Note: `cancel_frac` sums over ordered off-diagonal pairs $i \neq j$, matching $S = \sum_i G_{ii} + \sum_{i \neq j} G_{ij}$.)*
+**Note:** `cancel_frac` sums over ordered off-diagonal pairs. The total Gram-matrix sum therefore decomposes as
+
+$$
+S = \sum_i G_{ii} + \sum_{i \neq j} G_{ij}.
+$$
 
 ## 6. Random-Mask Baselines ($N = 7{,}116$ Coordinates)
 
@@ -125,4 +129,4 @@ For independent $a, b \in [0, 1]^N$ with i.i.d. coordinates, the per-coordinate 
 | Jaccard $\dfrac{\mathbb{P}(a_i = b_i = 1)}{\mathbb{P}(a_i = 1 \lor b_i = 1)}$ | $1/3 \approx 0.33$ | — |
 | Cosine $\dfrac{\mathbb{E}[a_i b_i]}{\mathbb{E}[a_i^2]}$ | $0.50$ | $0.75$ |
 
-*(The Jaccard and cosine baselines above are for binary $\mathrm{Bernoulli}(0.5)$ masks, even though $1/3$ and $0.50$ also coincide numerically with $\mathbb{E}\lvert a_i - b_i \rvert$ and $\mathbb{E}[a_i]$ under $\mathrm{Uniform}(0, 1)$.)*
+**Note:** The Jaccard value uses the binary-set definition, so it is shown only for Bernoulli masks; a continuous-mask Jaccard would require a different definition. The cosine entries use the ratio of expectations shown in the table.
