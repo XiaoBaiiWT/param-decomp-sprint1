@@ -45,9 +45,13 @@ where $\Pi_{[0, 1]}$ is nested projection onto $[0, 1]$ across levels. Per-coord
 
 - **Asymmetric clipping drift *(derived; kick alone, ignoring Adam drift)*:** At a boundary, projection removes the outward half of a kick $z \sim \mathcal{N}(0, 2\eta T)$. By symmetry at $r_i = 0$ and $r_i = 1$, the mean inward displacement is
 
-  $$
-  \mathbb{E}[\max(0, z)] = -\mathbb{E}[\min(0, z)] = \frac{\sqrt{2\eta T}}{\sqrt{2\pi}} = \sqrt{\frac{\eta T}{\pi}} \approx 0.0069 \text{ per kick}
-  $$
+  In plain text, the expected inward displacement is:
+
+  ```text
+  E[max(0, z)] = -E[min(0, z)] = sqrt(2*eta*T)/sqrt(2*pi) = sqrt(eta*T/pi) ~= 0.0069 per kick
+  ```
+
+  Here, `E[...]` means expected value, `z` is a Gaussian kick with variance `2*eta*T`, and `~=` means approximately equal.
 
   (matching a $4 \times 10^6$-draw Monte Carlo check to $0.0069$).
 
