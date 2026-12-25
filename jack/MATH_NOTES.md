@@ -7,14 +7,14 @@ Sections 1, 2, 4, and 5 are verified against code (paths and line numbers cited)
 Each decomposed target weight matrix $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ is written as $W = U V^\top + \Delta$, where $U \in \mathbb{R}^{d_{\mathrm{out}} \times C}$, $V \in \mathbb{R}^{d_{\mathrm{in}} \times C}$, $U V^\top = \sum_{c=1}^{C} u_c v_c^\top$, and $\Delta := W - U V^\top$ is the residual. The masked weight (abbreviated $W(m)$) is
 
 $$
-W(m) = U \operatorname{diag}(m) V^\top + r_\Delta \Delta, \qquad m = g + (1 - g) \odot r,
+W(m) = U \mathrm{diag}(m) V^\top + r_\Delta \Delta, \qquad m = g + (1 - g) \odot r,
 $$
 
 where $g \in [0, 1]^C$ is the causal importance, $r \in [0, 1]^C$ is the subcomponent source, and $r_\Delta \in [0, 1]$ is the delta source (no causal importance). Each matrix has $C + 1$ sources; across all 12 matrices of the 2-layer decomposition, this totals $N = 7{,}116$ coordinates ($7{,}104$ rank-1 subcomponents plus $12$ residual sources). Setting $r = \mathbf{0}$ yields the CI mask $m = g$ (with $r_\Delta$ still controlling $\Delta$); setting $(r, r_\Delta) = (\mathbf{1}, 1)$ recovers the unmasked weight $W$.
 
 Conditioned on $g_i$, the two reference initialization families share the same mean but differ by $3\times$ in variance ($\sqrt{3}\times$ in standard deviation):
 
-| Source distribution | $\mathbb{E}[m_i \mid g_i]$ | $\operatorname{Var}(m_i \mid g_i)$ |
+| Source distribution | $\mathbb{E}[m_i \mid g_i]$ | $\mathrm{Var}(m_i \mid g_i)$ |
 | :--- | :---: | :---: |
 | $r_i \sim \mathrm{Uniform}(0, 1)$ | $\dfrac{1 + g_i}{2}$ | $\dfrac{(1 - g_i)^2}{12}$ |
 | $r_i \sim \mathrm{Bernoulli}(0.5)$ | $\dfrac{1 + g_i}{2}$ | $\dfrac{(1 - g_i)^2}{4}$ |
@@ -77,7 +77,7 @@ where $\Pi_{[0, 1]}$ is nested projection onto $[0, 1]$ across levels. Per-coord
   \mathcal{J}(h) = \bar{L} - \alpha\,\overline{\mathrm{KL}}, \qquad \overline{\mathrm{KL}} = \frac{1}{N}\sum_{i=1}^{N} D_{\mathrm{KL}}\!\big(\mathrm{Bern}(q_i) \,\|\, \mathrm{Bern}(\pi_i)\big),
   $$
 
-  where $\dfrac{\partial \overline{\mathrm{KL}}}{\partial h_i} = \dfrac{1}{N}\,q_i(1 - q_i)\big(h_i - \operatorname{logit}(\pi_i)\big)$, so the penalty contributes $-\alpha\,\partial \overline{\mathrm{KL}}/\partial h_i$ to $\partial \mathcal{J}/\partial h_i$.
+  where $\dfrac{\partial \overline{\mathrm{KL}}}{\partial h_i} = \dfrac{1}{N}\,q_i(1 - q_i)\big(h_i - \mathrm{logit}(\pi_i)\big)$, so the penalty contributes $-\alpha\,\partial \overline{\mathrm{KL}}/\partial h_i$ to $\partial \mathcal{J}/\partial h_i$.
 
   *Check:* $h = 0$ ($q = 0.5$), $\pi = 0.8 \implies 0.5\log(0.5/0.8) + 0.5\log(0.5/0.2) \approx -0.235 + 0.458 = 0.223\text{ nats}$.
 
@@ -87,12 +87,12 @@ where $\Pi_{[0, 1]}$ is nested projection onto $[0, 1]$ across levels. Per-coord
   \pi_i = \begin{cases} 0.8 & \text{top } 25\% \text{ by EMA,} \\ 0.05 & \text{bottom } 75\% \text{ by EMA,} \\ 0.5 & \text{delta slot.} \end{cases}
   $$
 
-  Wherever $\pi_i$ changes, $h_i$ is reset to $\operatorname{logit}(\pi_i)$ and its Adam state is zeroed.
+  Wherever $\pi_i$ changes, $h_i$ is reset to $\mathrm{logit}(\pi_i)$ and its Adam state is zeroed.
 
 - **Entropy coefficient $\alpha$:** Updated once per training step on the main update with $\kappa = 0.1$, $\alpha_{\mathrm{lr}} = 0.02$, and $\alpha_0 = 33.697$:
 
   $$
-  \log \alpha \leftarrow \log \alpha + \alpha_{\mathrm{lr}} \cdot \operatorname{clip}\!\left(\frac{\overline{\mathrm{KL}}}{\kappa} - 1,\; -1,\; 1\right).
+  \log \alpha \leftarrow \log \alpha + \alpha_{\mathrm{lr}} \cdot \mathrm{clip}\!\left(\frac{\overline{\mathrm{KL}}}{\kappa} - 1,\; -1,\; 1\right).
   $$
 
   $\alpha$ rises whenever $\overline{\mathrm{KL}} > \kappa$. This is a clipped log-space multiplicative controller, not SAC's standard gradient-based dual update.
