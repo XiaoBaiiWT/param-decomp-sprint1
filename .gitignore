@@ -181,3 +181,7 @@ cython_debug/
 *.schema.json
 
 .claude/worktrees
+
+# Local lab notes (not published)
+jack/notebook.md
+jack/RUNS.md

@@ -1,4 +1,5 @@
 import json
+import math
 import statistics
 from itertools import combinations
 from pathlib import Path
@@ -13,10 +14,11 @@ import jack.run_multilevel_ppgd as ml
 import param_decomp.persistent_pgd as persistent_pgd
 import param_decomp.run_param_decomp as rpd
 from param_decomp.configs import AdamPGDConfig
+from param_decomp.metrics.pgd_utils import _forward_with_adv_sources
+from param_decomp.models.batch_and_loss_fns import recon_loss_kl
 from param_decomp.models.component_model import ComponentModel
+from param_decomp.routing import AllLayersRouter
 from param_decomp.utils.general_utils import get_scheduled_value
-
-BaseComponentModel = rpd.ComponentModel
 
 
 def max_abs_diff(a: dict[str, Tensor], b: dict[str, Tensor]) -> float:
@@ -53,7 +55,8 @@ class ResumedPPGDState(ml.MultiLevelPPGDState):
 class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
     """K batch-wide particles (1, 1, C+1), each with its own Adam state, attacking its own
     batch_size // K documents. Every `reset_every` steps the particle with the lowest mean main-pass
-    KL on its documents is redrawn."""
+    KL on its documents is redrawn. With `burst_steps` > 0, the redrawn particle first takes that
+    many sign-PGD steps on the whole next batch, with the model frozen."""
 
     settings: ClassVar[dict[str, float]]
 
@@ -94,6 +97,12 @@ class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
         self.n_resets = 0
         self.last_reset_idx = -1
         self._step = 0
+        self.burst_steps = int(s.get("burst_steps", 0))
+        self.burst_step_size = s.get("burst_step_size", 0.1)
+        self._pending_burst_idx: int | None = None
+        self._n_bursts = 0
+        self._last_burst_kl_before = math.nan
+        self._last_burst_kl_after = math.nan
 
     def _sparse_particle(self) -> dict[str, Tensor]:
         return {
@@ -140,6 +149,71 @@ class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
             }
             if self._is_log_step
             else {}
+        )
+
+    @override
+    def warmup(
+        self,
+        model: ComponentModel,
+        batch: Tensor,
+        target_out: Tensor,
+        ci: dict[str, Tensor],
+        weight_deltas: dict[str, Tensor] | None,
+    ) -> None:
+        if self._pending_burst_idx is not None and self.burst_steps > 0:
+            self._run_frozen_burst(
+                self._pending_burst_idx, model, batch, target_out, ci, weight_deltas
+            )
+            self._pending_burst_idx = None
+        super().warmup(model, batch, target_out, ci, weight_deltas)
+
+    def _run_frozen_burst(
+        self,
+        idx: int,
+        model: ComponentModel,
+        batch: Tensor,
+        target_out: Tensor,
+        ci: dict[str, Tensor],
+        weight_deltas: dict[str, Tensor] | None,
+    ) -> None:
+        particle = self.particles[idx]
+        ci = {k: v.detach() for k, v in ci.items()}
+        if weight_deltas is not None:
+            weight_deltas = {k: v.detach() for k, v in weight_deltas.items()}
+        batch_dims = next(iter(ci.values())).shape[:-1]
+        routing_masks = AllLayersRouter().get_masks(
+            module_names=model.target_module_paths, mask_shape=batch_dims
+        )
+
+        def loss_fn() -> Tensor:
+            sum_loss, n = _forward_with_adv_sources(
+                model=model,
+                batch=batch,
+                adv_sources=particle,
+                ci=ci,
+                weight_deltas=weight_deltas,
+                routing_masks=routing_masks,
+                target_out=target_out,
+                batch_dims=batch_dims,
+                reconstruction_loss=recon_loss_kl,
+            )
+            return sum_loss / n
+
+        for i in range(self.burst_steps):
+            with torch.enable_grad():
+                loss = loss_fn()
+            if i == 0:
+                self._last_burst_kl_before = loss.item()
+            grads = torch.autograd.grad(loss, list(particle.values()))
+            with torch.no_grad():
+                for r, g in zip(particle.values(), grads, strict=True):
+                    r.add_(self.burst_step_size * g.sign()).clamp_(0.0, 1.0)
+        with torch.no_grad():
+            self._last_burst_kl_after = loss_fn().item()
+        self._n_bursts += 1
+        print(
+            f"step {self._step}: burst {self._n_bursts} on particle {idx}; "
+            f"KL {self._last_burst_kl_before:.4f} -> {self._last_burst_kl_after:.4f}"
         )
 
     @override
@@ -193,6 +267,8 @@ class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
         self.particle_optimizers[worst] = self._particle_optimizer(self.particles[worst])
         self.n_resets += 1
         self.last_reset_idx = worst
+        if self.burst_steps > 0:
+            self._pending_burst_idx = worst
         self._kl_sum = torch.zeros_like(self._kl_sum)
         self._kl_count = 0
         print(f"step {self._step}: reset particle {worst}; window mean KL {self._window_kl}")
@@ -219,8 +295,12 @@ class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
                 "train/pool4/particle_kl_max": max(kl),
                 "train/pool4/n_resets": self.n_resets,
                 "train/pool4/last_reset_idx": self.last_reset_idx,
+                "train/pool4/n_bursts": self._n_bursts,
             }
         )
+        if not math.isnan(self._last_burst_kl_after):
+            log["train/pool4/last_burst_kl_before"] = self._last_burst_kl_before
+            log["train/pool4/last_burst_kl_after"] = self._last_burst_kl_after
         return log
 
     @override
@@ -237,6 +317,8 @@ class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
                 ],
                 "n_resets": self.n_resets,
                 "last_reset_idx": self.last_reset_idx,
+                "n_bursts": self._n_bursts,
+                "pending_burst_idx": self._pending_burst_idx,
                 "kl_sum": self._kl_sum.clone(),
                 "kl_count": self._kl_count,
                 "rng_state": self.generator.get_state(),
@@ -261,6 +343,8 @@ class Pool4DisjointPPGDState(ml.MultiLevelPPGDState):
                 optimizer._step_count = adam["step_count"]
         self.n_resets = saved["n_resets"]
         self.last_reset_idx = saved["last_reset_idx"]
+        self._n_bursts = saved["n_bursts"]
+        self._pending_burst_idx = saved["pending_burst_idx"]
         self._kl_sum = saved["kl_sum"].clone()
         self._kl_count = saved["kl_count"]
         self.generator.set_state(saved["rng_state"])
